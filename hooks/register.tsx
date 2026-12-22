@@ -3,7 +3,7 @@
 // reaches the model: the band is the operator's, as the statusLine is.
 
 import { atom, read } from 'claude-code'
-import type { EngineInterface, Register, RenderElement, SessionContextUsage, TextProps, Timer } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, SessionUsage, TextProps, Timer } from 'claude-code'
 
 import type { GaugeReading } from '../types'
 import {
@@ -12,10 +12,11 @@ import {
   displayModel,
   fittedCeilings,
   FLOOR_PREFIX,
-  fuelSpans,
+  planLimits,
   repliesIn,
   replacedTranscript,
   resolveFloor,
+  rowSpans,
   staleFloorKeys,
   type Ceilings,
   type Tone,
@@ -131,17 +132,19 @@ async function floorFor($: EngineInterface, held: Held, id: string, tokens: numb
  * empties the session's state and fires no session.start while this load and its
  * poller run on, so the same reading must go back in.
  */
-async function publish($: EngineInterface, held: Held, context: SessionContextUsage): Promise<GaugeReading> {
+async function publish($: EngineInterface, held: Held, { context, rateLimits }: Pick<SessionUsage, 'context' | 'rateLimits'>): Promise<GaugeReading> {
   // An all-zero fill is a stub, not a reading (the statusLine skips it too).
   const tokens = context.tokens !== undefined && context.tokens > 0 ? context.tokens : undefined
   const floor = await floorFor($, held, await $.session.id(), tokens)
-  // The model is decoration: a failed lookup drops the segment, never the reading.
+  // The model is the sample's label: a failed lookup drops it, never the reading.
   const model = displayModel(await $.session.model().catch(() => ''))
+  const limits = planLimits(rateLimits, await $.clock.now())
   const value: GaugeReading = {
     window: context.window,
     ...(tokens !== undefined && { tokens }),
     ...(floor !== undefined && { floor }),
     ...(model !== '' && { model }),
+    ...(limits.length > 0 && { limits }),
   }
   if (JSON.stringify(value) !== JSON.stringify(await read($, reading))) {
     await $.state.set(READING, value)
@@ -158,7 +161,7 @@ async function poll($: EngineInterface, held: Held): Promise<void> {
   held.isPolling = true
 
   try {
-    await publish($, held, (await $.session.usage()).context)
+    await publish($, held, await $.session.usage())
   } catch {
     // Fail-open: the band keeps its last reading.
   } finally {
@@ -262,7 +265,7 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     if (!held.isDisabled) {
       try {
-        const value = await publish($, held, e.context)
+        const value = await publish($, held, e)
 
         if (e.changed.includes('context')) {
           await recordSample($, held, value)
@@ -293,7 +296,7 @@ export const register: Register = on => {
 
         row = (
           <Text wrap="truncate-end">
-            {fuelSpans(value, held.ceilings).map(span =>
+            {rowSpans(value, held.ceilings).map(span =>
               span.tone === 'plain' ? span.text : <Text {...TONES[span.tone]}>{span.text}</Text>,
             )}
           </Text>

@@ -3,7 +3,9 @@
 // module; gauge.test.ts runs it through gauge.ts. Keep it strict JSON: quoted keys, no
 // comments or trailing commas inside it.
 //
-// bands: band_segment() with its colour codes removed, and the band and axis it chose.
+// bands: the band and axis chosen, which both sides must agree on, and `text`, the
+// statusLine's band_segment() with its colour codes removed: the mod's row is numbers
+// only, so gauge.test.ts does not read it.
 // fitted: what _tuned() accepts from a thresholds.json, axis by axis (the four
 // ceilings; the Infinity after them is implied).
 

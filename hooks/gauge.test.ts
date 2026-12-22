@@ -2,20 +2,20 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   BANDS,
-  bandFlag,
-  bandSpans,
   ceilingsOf,
   DEFAULT_CEILINGS,
   displayModel,
   fittedCeilings,
   fmtK,
-  fmtWindow,
   fuelSpans,
+  limitSpans,
+  planLimits,
   pyFixed,
   repliesIn,
   replacedTranscript,
   resolveBand,
   resolveFloor,
+  rowSpans,
   staleFloorKeys,
   textOf,
 } from './gauge'
@@ -24,7 +24,7 @@ import { PARITY } from './parity'
 type Expected = { working?: number[]; ratio?: number[] }
 
 describe('the band math is context_gauge.py', () => {
-  test('every shared band case: the band, the axis that set it, the bar text', () => {
+  test('every shared band case: the band, and the axis that set it', () => {
     for (const c of PARITY.bands) {
       const window = c.window ?? undefined
       const band = resolveBand(c.working, c.total, window)
@@ -32,7 +32,6 @@ describe('the band math is context_gauge.py', () => {
 
       expect(band.name, label).toBe(c.name)
       expect(band.source, label).toBe(c.source)
-      expect(textOf(bandSpans(c.working, c.total, window)), label).toBe(c.text)
     }
   })
 
@@ -57,16 +56,6 @@ describe('the band math is context_gauge.py', () => {
     expect(ceilings.ratio).toEqual(DEFAULT_CEILINGS.ratio)
   })
 
-  test('the flag names the axis that set the band', () => {
-    expect(bandFlag('GREEN', 'both')).toBe('')
-    expect(bandFlag('YELLOW', 'window ratio')).toBe('')
-    expect(bandFlag('ORANGE', 'working set')).toBe('⚑ checkpoint')
-    expect(bandFlag('ORANGE', 'both')).toBe('⚑ compaction near')
-    expect(bandFlag('RED', 'working set')).toBe('⚑ handoff soon')
-    expect(bandFlag('RED', 'window ratio')).toBe('⚑ compaction imminent')
-    expect(bandFlag('BLACK', 'working set')).toBe('⚑ HANDOFF NOW')
-  })
-
   test('numbers format as Python formats them, an exact tie going to the even digit', () => {
     expect(pyFixed(12.5, 0)).toBe('12')
     expect(pyFixed(13.5, 0)).toBe('14')
@@ -78,10 +67,6 @@ describe('the band math is context_gauge.py', () => {
     expect(fmtK(999_499)).toBe('999K')
     expect(fmtK(999_500)).toBe('1000K')
     expect(fmtK(1_000_000)).toBe('1.00M')
-    expect(fmtWindow(1_000_000)).toBe('1M')
-    expect(fmtWindow(1_500_000)).toBe('1.5M')
-    expect(fmtWindow(10_000_000)).toBe('10M')
-    expect(fmtWindow(200_000)).toBe('200K')
   })
 })
 
@@ -132,27 +117,26 @@ describe('the floor', () => {
   })
 })
 
-describe('the fuel row', () => {
-  test('before the live window has a response, a dim placeholder and the model', () => {
-    const spans = fuelSpans({ window: 1_000_000, model: 'Opus 5' })
+const tonesOf = (spans: readonly { text: string; tone: string }[]) =>
+  [...new Set(spans.filter(span => span.text.trim() !== '' && span.text !== '·').map(span => span.tone))].sort()
 
-    expect(textOf(spans)).toBe('⛽ … · Opus 5')
-    expect(spans[0]).toEqual({ text: '⛽ …', tone: 'dim' })
+describe('the fuel gauge', () => {
+  test('before the live window has a response, a dim placeholder', () => {
+    expect(fuelSpans({ window: 1_000_000, model: 'Opus 5' })).toEqual([{ text: '⛽ …', tone: 'dim' }])
   })
 
-  test('the band is drawn from the working set: fill less floor, never below zero', () => {
-    expect(textOf(fuelSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, model: 'Opus 5' })))
-      .toBe('⛽ 🟠 ORANGE 140K · 20% of 1M ⚑ checkpoint · Opus 5')
-    expect(textOf(fuelSpans({ tokens: 30_000, floor: 60_000, window: 200_000 })))
-      .toBe('⛽ 🟢 GREEN 0K · 15% of 200K')
+  test('is the working set (fill less floor, never below zero) and the share of the window, numbers only', () => {
+    expect(textOf(fuelSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, model: 'Opus 5' }))).toBe('⛽ 140K · 20%')
+    expect(textOf(fuelSpans({ tokens: 30_000, floor: 60_000, window: 200_000 }))).toBe('⛽ 0K · 15%')
   })
 
-  test('every run of a band is coloured as that band', () => {
-    const tones = new Set(fuelSpans({ tokens: 400_000, floor: 60_000, window: 1_000_000 })
-      .filter(span => span.text.trim() !== '' && span.text !== '·')
-      .map(span => span.tone))
+  test('its colour is the band, on every number, for every shared case', () => {
+    for (const c of PARITY.bands.filter(each => each.window !== null && each.total > 0)) {
+      const spans = fuelSpans({ tokens: c.total, floor: c.total - c.working, window: c.window! })
 
-    expect([...tones]).toEqual(['BLACK'])
+      expect(tonesOf(spans), `working=${c.working} total=${c.total} window=${c.window}`).toEqual([c.name])
+      expect(textOf(spans)).not.toMatch(/GREEN|YELLOW|ORANGE|RED|BLACK|⚑/)
+    }
   })
 
   test('a model name cannot carry control characters or run on', () => {
@@ -161,37 +145,23 @@ describe('the fuel row', () => {
   })
 })
 
-describe('the row of a session whose floor is unknown', () => {
-  const tonesOf = (spans: readonly { text: string; tone: string }[]) =>
-    new Set(spans.filter(span => span.text.trim() !== '' && span.text !== '·').map(span => span.tone))
+describe('the fuel gauge of a session whose floor is unknown', () => {
+  test('is the fill, marked as not a working set, in the window share\'s colour', () => {
+    const spans = fuelSpans({ tokens: 600_000, window: 1_000_000 })
 
-  test('is the fill and its window share, never a working set, and says the floor is missing', () => {
-    const spans = fuelSpans({ tokens: 600_000, window: 1_000_000, model: 'Opus 5' })
-
-    expect(textOf(spans)).toBe('⛽ 🟡 YELLOW 600K of 1M · 60% · floor? · Opus 5')
-    expect(spans.filter(span => span.tone === 'YELLOW').map(span => span.text)).toEqual(['⛽ 🟡 YELLOW 600K of 1M', '60%'])
-    expect(spans.find(span => span.text === 'floor?')).toEqual({ text: 'floor?', tone: 'dim' })
+    expect(textOf(spans)).toBe('⛽ 600K? · 60%')
+    expect(tonesOf(spans)).toEqual(['YELLOW'])
   })
 
-  test('names no band at a window-ratio GREEN: the working set could be anything', () => {
+  test('takes no band colour at a window-ratio GREEN: the working set could be anything', () => {
     // 400K of 1M reads 40%, GREEN on the ratio axis, and every token of it could be reasoning context.
     const spans = fuelSpans({ tokens: 400_000, window: 1_000_000 })
 
-    expect(textOf(spans)).toBe('⛽ 400K of 1M · 40% · floor?')
-    expect(textOf(spans)).not.toMatch(/GREEN|YELLOW|ORANGE|RED|BLACK/)
-    expect([...tonesOf(spans)].sort()).toEqual(['dim', 'plain'])
-  })
-
-  test('carries the window flag, which holds whatever the floor was', () => {
-    expect(textOf(fuelSpans({ tokens: 720_000, window: 1_000_000 }))).toBe('⛽ 🟠 ORANGE 720K of 1M · 72% · floor? ⚑ compaction near')
-    expect(textOf(fuelSpans({ tokens: 900_000, window: 1_000_000 }))).toBe('⛽ 🔴 RED 900K of 1M · 90% · floor? ⚑ compaction imminent')
-    expect(textOf(fuelSpans({ tokens: 960_000, window: 1_000_000 }))).toBe('⛽ ⚫ BLACK 960K of 1M · 96% · floor? ⚑ HANDOFF NOW')
-    expect([...tonesOf(fuelSpans({ tokens: 960_000, window: 1_000_000 }))].sort()).toEqual(['BLACK', 'dim'])
+    expect(textOf(spans)).toBe('⛽ 400K? · 40%')
+    expect(tonesOf(spans)).toEqual(['plain'])
   })
 
   test('is a lower bound: whatever floor the session really had, its full band is at least this one', () => {
-    const rank = (name: string) => BANDS.findIndex(band => band.name === name)
-
     for (const window of [200_000, 1_000_000, 2_000_000]) {
       for (let tokens = 5_000; tokens <= window; tokens += 5_000) {
         const shown = fuelSpans({ tokens, window })[0]!.tone
@@ -203,7 +173,7 @@ describe('the row of a session whose floor is unknown', () => {
           const full = resolveBand(Math.max(0, tokens - floor), tokens, window).name
 
           if (shown !== 'plain') {
-            expect(rank(full), `${label} floor=${floor}`).toBeGreaterThanOrEqual(rank(shown))
+            expect(BANDS.indexOf(full), `${label} floor=${floor}`).toBeGreaterThanOrEqual(BANDS.findIndex(name => name === shown))
           }
         }
       }
@@ -215,8 +185,62 @@ describe('the row of a session whose floor is unknown', () => {
       ratio: { green_max: 0.2, yellow_max: 0.4, orange_max: 0.6, red_max: 0.8 },
     })))
 
-    expect(textOf(fuelSpans({ tokens: 300_000, window: 1_000_000 }, ceilings))).toBe('⛽ 🟡 YELLOW 300K of 1M · 30% · floor?')
-    expect(textOf(fuelSpans({ tokens: 300_000, window: 1_000_000 }))).toBe('⛽ 300K of 1M · 30% · floor?')
+    expect(tonesOf(fuelSpans({ tokens: 300_000, window: 1_000_000 }, ceilings))).toEqual(['YELLOW'])
+    expect(tonesOf(fuelSpans({ tokens: 300_000, window: 1_000_000 }))).toEqual(['plain'])
     expect(textOf(fuelSpans({ tokens: 100_000, window: 0 }))).toBe('⛽ …')
+  })
+})
+
+describe('the plan gauge', () => {
+  const NOW = Date.parse('2026-01-01T12:00:00Z')
+  const FIVE = { kind: 'five_hour', percentUsed: 38, resetsAt: '2026-01-01T14:00:00Z' }
+  const WEEK = { kind: 'seven_day', percentUsed: 19, resetsAt: '2026-01-05T00:00:00Z' }
+  const drawn = (...limits: Parameters<typeof planLimits>[0][number][]) => textOf(limitSpans(planLimits(limits, NOW)))
+
+  test('is what is left of the 5-hour window, then of the week, whatever order they came in', () => {
+    expect(drawn(FIVE, WEEK)).toBe('⏳ 5h 62% · wk 81% left')
+    expect(drawn(WEEK, FIVE)).toBe('⏳ 5h 62% · wk 81% left')
+  })
+
+  test('draws only the windows the plan has, and nothing where it has none', () => {
+    expect(drawn(WEEK)).toBe('⏳ wk 81% left')
+    expect(drawn(FIVE)).toBe('⏳ 5h 62% left')
+    expect(drawn()).toBe('')
+    // A gateway's spend limit is not a plan window.
+    expect(drawn({ kind: 'spend_limit', percentUsed: 40 })).toBe('')
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000 }))).toBe('⛽ 140K · 20%')
+  })
+
+  test('drops a window whose reset has passed: the figure is of a window that is over', () => {
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ wk 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 5h 3% · wk 81% left')
+    // No reset time, nothing to judge by: the figure stands.
+    expect(drawn({ kind: 'five_hour', percentUsed: 38 })).toBe('⏳ 5h 62% left')
+  })
+
+  test('rounds down, reads 0% only when nothing is left, and never goes below it', () => {
+    expect(drawn({ ...FIVE, percentUsed: 37.1 })).toBe('⏳ 5h 62% left')
+    expect(drawn({ ...FIVE, percentUsed: 99.6 })).toBe('⏳ 5h <1% left')
+    expect(drawn({ ...FIVE, percentUsed: 100 })).toBe('⏳ 5h 0% left')
+    expect(drawn({ ...FIVE, percentUsed: 104 })).toBe('⏳ 5h 0% left')
+  })
+
+  test('each window has its own colour, and a context-window fit does not move it', () => {
+    const toneAt = (percentUsed: number) => limitSpans(planLimits([{ ...FIVE, percentUsed }], NOW))[1]!.tone
+
+    expect([0, 49, 50, 70, 85, 95, 100].map(toneAt)).toEqual(['GREEN', 'GREEN', 'YELLOW', 'ORANGE', 'RED', 'BLACK', 'BLACK'])
+
+    const limits = planLimits([{ ...FIVE, percentUsed: 90 }, WEEK], NOW)
+    const fit = ceilingsOf({ ratio: [0.01, 0.02, 0.03, 0.04, Infinity] })
+    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(5h|wk) /.test(span.text)).map(span => span.tone)
+
+    expect(tones).toEqual(['RED', 'GREEN'])
+  })
+
+  test('stands beside the fuel gauge, with or without a reading of the window', () => {
+    const limits = planLimits([FIVE, WEEK], NOW)
+
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20%   ⏳ 5h 62% · wk 81% left')
+    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 5h 62% · wk 81% left')
   })
 })

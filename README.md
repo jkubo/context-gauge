@@ -155,11 +155,15 @@ Grok has no `statusLine` yet — inject-only.
 ## Claude Code mod
 
 Claude Code **2.1.287** added mods: plugins of function hooks that can draw inside the
-interface. This repository is one. Installed, it draws the fuel band directly above the prompt:
+interface. This repository is one. Installed, it draws two gauges directly above the prompt:
 
 ```
-⛽ 🟠 ORANGE 140K · 20% of 1M ⚑ checkpoint · Opus 5
+⛽ 140K · 20%   ⏳ 5h 62% · wk 81% left
 ```
+
+⛽ is the context: the working set, and the share of the window filled. ⏳ is the plan: what is
+**left** of the 5-hour and weekly limits. The row is numbers only, and the colour is the band
+(green, yellow, orange, red, then white on red for BLACK).
 
 ```
 /plugin marketplace add jkubo/context-gauge
@@ -167,9 +171,16 @@ interface. This repository is one. Installed, it draws the fuel band directly ab
 ```
 
 - **Claude Code's own figures, no transcript scan.** The mod reads the live context window
-  from the engine every 1.5 s and after each turn. Same bands, same thresholds, same flags as
-  the statusLine: the band math is a port of `context_gauge.py`, and the Python suite fails
-  if the two disagree on a constant or on any case in [`hooks/parity.ts`](hooks/parity.ts).
+  from the engine every 1.5 s and after each turn. Same bands, thresholds and colours as
+  the statusLine, which also spells the band out: the band math is a port of
+  `context_gauge.py`, and the Python suite fails if the two disagree on a constant or on any
+  case in [`hooks/parity.ts`](hooks/parity.ts).
+- **The plan's limits** are the ones Claude Code reports, so a plan without a 5-hour or a
+  weekly window shows only what it has, and one with neither (an API key) shows no ⏳ at all.
+  Each window has its own colour, on the window-share scale: yellow at half used, orange at
+  70%, red at 85%, white on red at 95%. The figures are as of this session's last response, so
+  an idle session does not see what your other sessions have used since. A window whose reset
+  time has passed is dropped until the next response reports the new one.
 - **The floor** is the fill of the session's first response, kept for the session's life
   with compaction included, as the statusLine's transcript scan has it. It is seeded only
   from the first reply, counted from the transcript so a local command (`/effort`, `!` bash)
@@ -177,17 +188,17 @@ interface. This repository is one. Installed, it draws the fuel band directly ab
   session that compacts before it has a floor gets none, since that fill is the summary's.
 - **A session with no floor is not left dark.** One the mod first meets after its first reply
   (open when it was installed, or resumed from before), or whose first reply was interrupted
-  or an API error, has no floor the mod can know. The row then shows the fill and its share
-  of the window, marked `floor?` because the working-set figure is unavailable:
+  or an API error, has no floor the mod can know. The row then shows the whole fill in place
+  of the working set, marked `?`:
 
   ```
-  ⛽ 🟡 YELLOW 600K of 1M · 60% · floor?
+  ⛽ 600K? · 60%
   ```
 
-  The band comes from the window-ratio axis alone, from YELLOW up. The full band is the worse
-  of the two axes, so that can only understate it. At a ratio GREEN no band is named, since
-  the working set could still be anywhere (400K of a 1M window is 40%, all of it reasoning
-  context); the numbers are drawn plain. No floor, no calibration sample.
+  The colour comes from the window-ratio axis alone, from YELLOW up. The full band is the worse
+  of the two axes, so that can only understate it. At a ratio GREEN the numbers are drawn
+  uncoloured, since the working set could still be anywhere (400K of a 1M window is 40%, all of
+  it reasoning context). No floor, no calibration sample.
 - **A `/clear` starts the band over.** The cleared conversation is a new session: the row
   reads `⛽ …` until its first reply, which seeds its own floor. Claude Code empties a mod's
   state on a `/clear` and runs no `session.start`, so each reading is checked against what
