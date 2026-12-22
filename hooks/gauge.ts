@@ -5,7 +5,7 @@
 // out of this file and compares them with the Python module's own, and both sides run
 // the cases in parity.ts, so a threshold changed in one place reds the other's suite.
 // Change both, or neither. The TEXT is each one's own: the statusLine spells the band
-// out, the row here is numbers in the band's colour.
+// out, the row here is numbers in the band's colour, each saying which way it counts.
 
 import type { GaugeReading, PlanLimit } from '../types'
 
@@ -298,7 +298,7 @@ export function staleFloorKeys(keys: readonly string[], kept: number = FLOORS_KE
 // ── The plan's limits ──────────────────────────────────────────────────────────
 
 /** The windows drawn, in this order. A gateway's `spend_limit` is not a plan window. */
-const LIMIT_LABELS = [['five_hour', '5h'], ['seven_day', 'wk']] as const
+const LIMIT_LABELS = [['five_hour', '5h'], ['seven_day', 'weekly']] as const
 
 /**
  * What is left of each plan window the engine reports. A plan without a window
@@ -352,7 +352,7 @@ export function fuelSpans({ tokens, floor, window }: GaugeReading, ceilings: Cei
   const spans: Span[] = [{ text: working === undefined ? `⛽ ${fmtK(tokens)}?` : `⛽ ${fmtK(working)}`, tone }]
 
   if (frac !== undefined) {
-    spans.push(...SEP, { text: `${pyFixed(frac * 100, 0)}%`, tone })
+    spans.push(...SEP, { text: `${pyFixed(frac * 100, 0)}% used`, tone })
   }
 
   return spans
@@ -364,8 +364,8 @@ const fmtLeft = (left: number): string => (left > 0 && left < 1 ? '<1%' : `${Mat
 /**
  * The plan gauge: what is left of the 5-hour and weekly windows, each coloured on
  * the shipped ratio scale by how much of it is used (a fit is of context windows,
- * so it does not apply). It counts down where the fuel counts up, hence the one
- * word on the row. Nothing at all when the engine reports no window.
+ * so it does not apply). They count down where the fuel counts up, so every
+ * percent on the row says which it is. Nothing when the engine reports no window.
  */
 export function limitSpans(limits: readonly PlanLimit[]): Span[] {
   if (limits.length === 0) {
@@ -377,13 +377,12 @@ export function limitSpans(limits: readonly PlanLimit[]): Span[] {
 
     return limit === undefined
       ? []
-      : [{ text: `${label} ${fmtLeft(limit.left)}`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
+      : [{ text: `${label} ${fmtLeft(limit.left)} left`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
   })
 
   return [
     { text: '⏳ ', tone: 'plain' },
     ...windows.flatMap((span, i) => (i === 0 ? [span] : [...SEP, span])),
-    { text: ' left', tone: 'dim' },
   ]
 }
 

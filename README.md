@@ -158,11 +158,11 @@ Claude Code **2.1.287** added mods: plugins of function hooks that can draw insi
 interface. This repository is one. Installed, it draws two gauges directly above the prompt:
 
 ```
-⛽ 140K · 20%   ⏳ 5h 62% · wk 81% left
+⛽ 140K · 20% used   ⏳ 5h 62% left · weekly 81% left
 ```
 
 ⛽ is the context: the working set, and the share of the window filled. ⏳ is the plan: what is
-**left** of the 5-hour and weekly limits. The row is numbers only, and the colour is the band
+**left** of the 5-hour and weekly limits. The row never names the band: the colour is the band
 (green, yellow, orange, red, then white on red for BLACK).
 
 ```
@@ -192,7 +192,7 @@ interface. This repository is one. Installed, it draws two gauges directly above
   of the working set, marked `?`:
 
   ```
-  ⛽ 600K? · 60%
+  ⛽ 600K? · 60% used
   ```
 
   The colour comes from the window-ratio axis alone, from YELLOW up. The full band is the worse

@@ -204,7 +204,7 @@ describe('the band above the prompt', () => {
       expect(box, surface).toMatchObject({ type: 'Box', props: { flexDirection: 'column' } })
       // Two children, what next() returned and then the fuel row, which rowOf() takes as the last.
       expect(box?.children, surface).toHaveLength(2)
-      expect(textOf(drawn), surface).toBe('⛽ 140K · 20%')
+      expect(textOf(drawn), surface).toBe('⛽ 140K · 20% used')
       expect(await ui.find({ text: 'another mod' }), surface).toBeDefined()
       await ui.unmount()
     }
@@ -212,11 +212,11 @@ describe('the band above the prompt', () => {
 
   // Fill 60K seeds the floor; each case is a later fill, its working set, and what the row says.
   const BANDS_DRAWN = [
-    { name: 'GREEN', tokens: 70_000, head: '⛽ 10K', share: '7%' },
-    { name: 'YELLOW', tokens: 130_000, head: '⛽ 70K', share: '13%' },
-    { name: 'ORANGE', tokens: 200_000, head: '⛽ 140K', share: '20%' },
-    { name: 'RED', tokens: 260_000, head: '⛽ 200K', share: '26%' },
-    { name: 'BLACK', tokens: 400_000, head: '⛽ 340K', share: '40%' },
+    { name: 'GREEN', tokens: 70_000, head: '⛽ 10K', share: '7% used' },
+    { name: 'YELLOW', tokens: 130_000, head: '⛽ 70K', share: '13% used' },
+    { name: 'ORANGE', tokens: 200_000, head: '⛽ 140K', share: '20% used' },
+    { name: 'RED', tokens: 260_000, head: '⛽ 200K', share: '26% used' },
+    { name: 'BLACK', tokens: 400_000, head: '⛽ 340K', share: '40% used' },
   ] as const
 
   test('every band is drawn in its statusLine colour, run by run, on both surfaces', async ($, on) => {
@@ -335,7 +335,7 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(textOf(await ui.drawn())).toBe('⛽ 140K · 20%')
+    expect(textOf(await ui.drawn())).toBe('⛽ 140K · 20% used')
   })
 
   // A 70K working set: YELLOW on the shipped ceilings, GREEN on FIT, ORANGE on OTHER_FIT.
@@ -403,9 +403,8 @@ describe('the plan gauge', () => {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
       expect(runsOf(await ui.drawn()), surface).toEqual([
-        { text: '⛽ 140K', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '20%', props: TONE.ORANGE },
-        '   ', '⏳ ', { text: '5h 62%', props: TONE.GREEN }, ' ', { text: '·', props: DIM }, ' ', { text: 'wk 10%', props: TONE.RED },
-        { text: ' left', props: DIM },
+        { text: '⛽ 140K', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '20% used', props: TONE.ORANGE },
+        '   ', '⏳ ', { text: '5h 62% left', props: TONE.GREEN }, ' ', { text: '·', props: DIM }, ' ', { text: 'weekly 10% left', props: TONE.RED },
       ])
       await ui.unmount()
     }
@@ -441,9 +440,9 @@ describe('the plan gauge', () => {
       return drawn
     }
 
-    expect(await text()).toBe('⛽ 140K · 20%   ⏳ 5h 3% · wk 41% left')
+    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ 5h 3% left · weekly 41% left')
     await clock.advance(61_500)
-    expect(await text()).toBe('⛽ 140K · 20%   ⏳ wk 41% left')
+    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ weekly 41% left')
   })
 })
 
@@ -562,7 +561,7 @@ describe('the floor', () => {
 
       // The fill and its window share are measured, so they are drawn; the working set is not,
       // so no band's colour is taken (41% is GREEN on the ratio axis, which would be a false GREEN).
-      expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 410K?', ' ', { text: '·', props: DIM }, ' ', '41%'])
+      expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 410K?', ' ', { text: '·', props: DIM }, ' ', '41% used'])
       await ui.unmount()
     }
   })
@@ -579,7 +578,7 @@ describe('the floor', () => {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
       expect(runsOf(await ui.drawn()), surface).toEqual([
-        { text: '⛽ 720K?', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '72%', props: TONE.ORANGE },
+        { text: '⛽ 720K?', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '72% used', props: TONE.ORANGE },
       ])
       await ui.unmount()
     }
@@ -616,7 +615,7 @@ describe('the floor', () => {
       for (const surface of SURFACES) {
         const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
-        expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 60K?', ' ', { text: '·', props: DIM }, ' ', '30%'])
+        expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 60K?', ' ', { text: '·', props: DIM }, ' ', '30% used'])
         await ui.unmount()
       }
     })
@@ -674,7 +673,7 @@ describe('the floor', () => {
           const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
           // The fill is still drawn, as the window share; the summary's size is not a working set.
-          expect(textOf(await ui.drawn()), surface).toBe('⛽ 50K? · 25%')
+          expect(textOf(await ui.drawn()), surface).toBe('⛽ 50K? · 25% used')
           await ui.unmount()
         }
       })
@@ -709,7 +708,7 @@ describe('the floor', () => {
 
       const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-      expect(textOf(await ui.drawn())).toBe('⛽ 50K? · 25%')
+      expect(textOf(await ui.drawn())).toBe('⛽ 50K? · 25% used')
     })
 
     test('seeded before one, the floor stands: the policy is never to reset it', async ($, on) => {

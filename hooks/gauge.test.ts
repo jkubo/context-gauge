@@ -126,8 +126,8 @@ describe('the fuel gauge', () => {
   })
 
   test('is the working set (fill less floor, never below zero) and the share of the window, numbers only', () => {
-    expect(textOf(fuelSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, model: 'Opus 5' }))).toBe('⛽ 140K · 20%')
-    expect(textOf(fuelSpans({ tokens: 30_000, floor: 60_000, window: 200_000 }))).toBe('⛽ 0K · 15%')
+    expect(textOf(fuelSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, model: 'Opus 5' }))).toBe('⛽ 140K · 20% used')
+    expect(textOf(fuelSpans({ tokens: 30_000, floor: 60_000, window: 200_000 }))).toBe('⛽ 0K · 15% used')
   })
 
   test('its colour is the band, on every number, for every shared case', () => {
@@ -149,7 +149,7 @@ describe('the fuel gauge of a session whose floor is unknown', () => {
   test('is the fill, marked as not a working set, in the window share\'s colour', () => {
     const spans = fuelSpans({ tokens: 600_000, window: 1_000_000 })
 
-    expect(textOf(spans)).toBe('⛽ 600K? · 60%')
+    expect(textOf(spans)).toBe('⛽ 600K? · 60% used')
     expect(tonesOf(spans)).toEqual(['YELLOW'])
   })
 
@@ -157,7 +157,7 @@ describe('the fuel gauge of a session whose floor is unknown', () => {
     // 400K of 1M reads 40%, GREEN on the ratio axis, and every token of it could be reasoning context.
     const spans = fuelSpans({ tokens: 400_000, window: 1_000_000 })
 
-    expect(textOf(spans)).toBe('⛽ 400K? · 40%')
+    expect(textOf(spans)).toBe('⛽ 400K? · 40% used')
     expect(tonesOf(spans)).toEqual(['plain'])
   })
 
@@ -198,22 +198,22 @@ describe('the plan gauge', () => {
   const drawn = (...limits: Parameters<typeof planLimits>[0][number][]) => textOf(limitSpans(planLimits(limits, NOW)))
 
   test('is what is left of the 5-hour window, then of the week, whatever order they came in', () => {
-    expect(drawn(FIVE, WEEK)).toBe('⏳ 5h 62% · wk 81% left')
-    expect(drawn(WEEK, FIVE)).toBe('⏳ 5h 62% · wk 81% left')
+    expect(drawn(FIVE, WEEK)).toBe('⏳ 5h 62% left · weekly 81% left')
+    expect(drawn(WEEK, FIVE)).toBe('⏳ 5h 62% left · weekly 81% left')
   })
 
   test('draws only the windows the plan has, and nothing where it has none', () => {
-    expect(drawn(WEEK)).toBe('⏳ wk 81% left')
+    expect(drawn(WEEK)).toBe('⏳ weekly 81% left')
     expect(drawn(FIVE)).toBe('⏳ 5h 62% left')
     expect(drawn()).toBe('')
     // A gateway's spend limit is not a plan window.
     expect(drawn({ kind: 'spend_limit', percentUsed: 40 })).toBe('')
-    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000 }))).toBe('⛽ 140K · 20%')
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000 }))).toBe('⛽ 140K · 20% used')
   })
 
   test('drops a window whose reset has passed: the figure is of a window that is over', () => {
-    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ wk 81% left')
-    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 5h 3% · wk 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ weekly 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 5h 3% left · weekly 81% left')
     // No reset time, nothing to judge by: the figure stands.
     expect(drawn({ kind: 'five_hour', percentUsed: 38 })).toBe('⏳ 5h 62% left')
   })
@@ -232,7 +232,7 @@ describe('the plan gauge', () => {
 
     const limits = planLimits([{ ...FIVE, percentUsed: 90 }, WEEK], NOW)
     const fit = ceilingsOf({ ratio: [0.01, 0.02, 0.03, 0.04, Infinity] })
-    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(5h|wk) /.test(span.text)).map(span => span.tone)
+    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(5h|weekly) /.test(span.text)).map(span => span.tone)
 
     expect(tones).toEqual(['RED', 'GREEN'])
   })
@@ -240,7 +240,7 @@ describe('the plan gauge', () => {
   test('stands beside the fuel gauge, with or without a reading of the window', () => {
     const limits = planLimits([FIVE, WEEK], NOW)
 
-    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20%   ⏳ 5h 62% · wk 81% left')
-    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 5h 62% · wk 81% left')
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 5h 62% left · weekly 81% left')
+    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 5h 62% left · weekly 81% left')
   })
 })
