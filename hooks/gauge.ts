@@ -3,10 +3,11 @@
 //
 // 🔴 context_gauge.py is the reference. tests/test_gauge.py reads the constants below
 // out of this file and compares them with the Python module's own, and both sides run
-// the cases in parity.ts, so a threshold or a string changed in one place reds the
-// other's suite. Change both, or neither.
+// the cases in parity.ts, so a threshold changed in one place reds the other's suite.
+// Change both, or neither. The TEXT is each one's own: the statusLine spells the band
+// out, the row here is numbers in the band's colour.
 
-import type { GaugeReading } from '../types'
+import type { GaugeReading, PlanLimit } from '../types'
 
 // --- Band thresholds: ABSOLUTE WORKING-SET tokens (fill − floor) -------------
 export const GREEN_MAX = 40_000
@@ -19,28 +20,14 @@ export const RATIO_GREEN_MAX = 0.50
 export const RATIO_YELLOW_MAX = 0.70
 export const RATIO_ORANGE_MAX = 0.85
 export const RATIO_RED_MAX = 0.95
-// The inject line's "compaction near" mark. The bar never drew it (band_segment
-// does not), so neither does the mod; pinned here so the two cannot disagree.
+// The inject line's "compaction near" mark. The mod never draws it; pinned here so
+// the two cannot disagree.
 export const COMPACTION_WARN_RATIO = 0.80
-
-// The bar flags, as band_flag() spells them. They name the remedy for the
-// OPERATOR, who reads this band; nothing here reaches the model's context.
-export const FLAG_CHECKPOINT = '⚑ checkpoint'
-export const FLAG_COMPACTION_NEAR = '⚑ compaction near'
-export const FLAG_HANDOFF_SOON = '⚑ handoff soon'
-export const FLAG_COMPACTION_IMMINENT = '⚑ compaction imminent'
-export const FLAG_HANDOFF_NOW = '⚑ HANDOFF NOW'
 
 export type BandName = 'GREEN' | 'YELLOW' | 'ORANGE' | 'RED' | 'BLACK'
 export type BandSource = 'working set' | 'window ratio' | 'both'
 
-export const BANDS: readonly { name: BandName; emoji: string }[] = [
-  { name: 'GREEN', emoji: '🟢' },
-  { name: 'YELLOW', emoji: '🟡' },
-  { name: 'ORANGE', emoji: '🟠' },
-  { name: 'RED', emoji: '🔴' },
-  { name: 'BLACK', emoji: '⚫' },
-]
+export const BANDS: readonly BandName[] = ['GREEN', 'YELLOW', 'ORANGE', 'RED', 'BLACK']
 
 /** Band ceilings per axis, five each: the last is Infinity, so every value has a band. */
 export type Ceilings = { working: readonly number[]; ratio: readonly number[] }
@@ -59,7 +46,7 @@ export function bandIndex(value: number, ceilings: readonly number[]): number {
   return ceilings.length - 1
 }
 
-export type Band = { name: BandName; emoji: string; source: BandSource; frac: number | undefined }
+export type Band = { name: BandName; source: BandSource; frac: number | undefined }
 
 /**
  * Band = the WORSE of the working-set band and the window-ratio band, as
@@ -90,28 +77,7 @@ export function resolveBand(working: number, total?: number, window?: number, ce
     source = 'working set'
   }
 
-  const band = BANDS[idx] ?? BANDS[BANDS.length - 1]!
-
-  return { name: band.name, emoji: band.emoji, source, frac }
-}
-
-/** The bar flag names the remedy, and the remedy differs by axis (band_flag). */
-export function bandFlag(name: BandName, source: BandSource): string {
-  if (name === 'BLACK') {
-    return FLAG_HANDOFF_NOW
-  }
-
-  const byWindow = source === 'window ratio' || source === 'both'
-
-  if (name === 'RED') {
-    return byWindow ? FLAG_COMPACTION_IMMINENT : FLAG_HANDOFF_SOON
-  }
-
-  if (name === 'ORANGE') {
-    return byWindow ? FLAG_COMPACTION_NEAR : FLAG_CHECKPOINT
-  }
-
-  return ''
+  return { name: BANDS[idx] ?? 'BLACK', source, frac }
 }
 
 /**
@@ -168,13 +134,6 @@ function halfwayFloor(x: number, digits: number): bigint | undefined {
 
 export function fmtK(n: number): string {
   return n < 1_000_000 ? `${pyFixed(n / 1000, 0)}K` : `${pyFixed(n / 1_000_000, 2)}M`
-}
-
-/** Windows are round numbers: "1M" reads better than "1.00M". */
-export function fmtWindow(n: number): string {
-  const s = fmtK(n)
-
-  return s.endsWith('M') ? `${s.slice(0, -1).replace(/0+$/, '').replace(/\.+$/, '')}M` : s
 }
 
 // ── Fitted thresholds ──────────────────────────────────────────────────────────
@@ -336,6 +295,29 @@ export function staleFloorKeys(keys: readonly string[], kept: number = FLOORS_KE
   return floors.slice(0, Math.max(0, floors.length - kept))
 }
 
+// ── The plan's limits ──────────────────────────────────────────────────────────
+
+/** The windows drawn, in this order. A gateway's `spend_limit` is not a plan window. */
+const LIMIT_LABELS = [['five_hour', '5h'], ['seven_day', 'wk']] as const
+
+/**
+ * What is left of each plan window the engine reports. A plan without a window
+ * has no entry for it, so nothing here needs to know about plans.
+ *
+ * 🔑 The figures are the session's LAST response's, so a window whose reset has
+ * passed (`now`, in ms) is dropped: its figure describes a window that is over,
+ * and an idle session would go on reading "3% left" of a full one.
+ */
+export function planLimits(rateLimits: readonly { kind: string; percentUsed: number; resetsAt?: string }[], now: number): PlanLimit[] {
+  return LIMIT_LABELS.flatMap(([kind]) => {
+    const found = rateLimits.find(limit => limit.kind === kind)
+
+    return found === undefined || (found.resetsAt !== undefined && Date.parse(found.resetsAt) <= now)
+      ? []
+      : [{ kind, left: Math.max(0, 100 - found.percentUsed) }]
+  })
+}
+
 // ── What the band draws ────────────────────────────────────────────────────────
 
 /** How a run of text is coloured: a band's colour, dim, or the surface's own. */
@@ -345,79 +327,71 @@ export type Span = { text: string; tone: Tone }
 // The statusLine's _SEP: a dim dot between plain spaces.
 const SEP: readonly Span[] = [{ text: ' ', tone: 'plain' }, { text: '·', tone: 'dim' }, { text: ' ', tone: 'plain' }]
 
-/** band_segment(), as coloured runs: the band, the window share when known, the flag. */
-export function bandSpans(working: number, total?: number, window?: number, ceilings: Ceilings = DEFAULT_CEILINGS): Span[] {
-  const { name, emoji, source, frac } = resolveBand(working, total, window, ceilings)
-  const spans: Span[] = [{ text: `⛽ ${emoji} ${name} ${fmtK(working)}`, tone: name }]
-
-  if (frac !== undefined && window) {
-    spans.push(...SEP, { text: `${pyFixed(frac * 100, 0)}% of ${fmtWindow(window)}`, tone: name })
-  }
-
-  const flag = bandFlag(name, source)
-
-  if (flag) {
-    spans.push({ text: ' ', tone: 'plain' }, { text: flag, tone: name })
-  }
-
-  return spans
-}
-
-/** What the row says in place of a working-set figure it cannot know. */
-export const FLOOR_UNKNOWN = 'floor?'
-
 /**
- * The row for a session whose floor is unknown (resolveFloor): the fill and the
- * window are measured, the working set is not, so the band is drawn from the
- * window-ratio axis alone and the row says the floor is missing.
+ * The context gauge: the working set and the share of the window filled, in the
+ * band's colour. The colour IS the band; the row never spells it.
  *
- * 🔑 The true band is the WORSE of the two axes, so the ratio band is a lower
- * bound on it and a band at or above YELLOW is honest. A ratio GREEN is not: the
- * working set could still be BLACK (400K of a 1M window reads 40%, GREEN, with
- * the whole of it reasoning context), so no GREEN is ever claimed here; the
- * numbers are drawn in the surface's own colour with no band named. The flag is
- * the window axis's, true whatever the floor.
+ * With no floor (resolveFloor) the working set is unknown, so the fill stands in
+ * for it, marked `?`, and the colour comes from the window-ratio axis alone. The
+ * true band is the WORSE of the two axes, so that is a lower bound on it, and
+ * honest from YELLOW up. A ratio GREEN is not: the working set could still be
+ * BLACK (400K of a 1M window reads 40%, all of it reasoning context), so there
+ * the numbers keep the surface's own colour.
+ *
+ * Until the live window's first response there is nothing to band: a dim
+ * placeholder, as the statusLine has it.
  */
-export function unfloored(tokens: number, window: number, ceilings: Ceilings = DEFAULT_CEILINGS): Span[] {
-  const frac = tokens / window
-  const idx = bandIndex(frac, ceilings.ratio)
-  const band = idx > 0 ? (BANDS[idx] ?? BANDS[BANDS.length - 1]!) : undefined
-  const tone: Tone = band?.name ?? 'plain'
-  const fill = `${fmtK(tokens)} of ${fmtWindow(window)}`
-  const spans: Span[] = [
-    { text: band ? `⛽ ${band.emoji} ${band.name} ${fill}` : `⛽ ${fill}`, tone },
-    ...SEP,
-    { text: `${pyFixed(frac * 100, 0)}%`, tone },
-    ...SEP,
-    { text: FLOOR_UNKNOWN, tone: 'dim' },
-  ]
-  const flag = band ? bandFlag(band.name, 'window ratio') : ''
+export function fuelSpans({ tokens, floor, window }: GaugeReading, ceilings: Ceilings = DEFAULT_CEILINGS): Span[] {
+  if (tokens === undefined || (floor === undefined && !(window > 0))) {
+    return [{ text: '⛽ …', tone: 'dim' }]
+  }
 
-  if (flag) {
-    spans.push({ text: ' ', tone: 'plain' }, { text: flag, tone })
+  const working = floor === undefined ? undefined : Math.max(0, tokens - floor)
+  const { name, frac } = resolveBand(working ?? 0, tokens, window, ceilings)
+  const tone: Tone = working === undefined && name === 'GREEN' ? 'plain' : name
+  const spans: Span[] = [{ text: working === undefined ? `⛽ ${fmtK(tokens)}?` : `⛽ ${fmtK(working)}`, tone }]
+
+  if (frac !== undefined) {
+    spans.push(...SEP, { text: `${pyFixed(frac * 100, 0)}%`, tone })
   }
 
   return spans
 }
 
-/**
- * The fuel row: statusline_claude() with the engine's figures in place of the
- * transcript scan. Until the live window's first response there is nothing to
- * band, so it shows the same dim placeholder the statusLine does. Once there is
- * a fill, the row is never dark: with the floor it is the full band, without
- * one (resolveFloor) it is unfloored().
- */
-export function fuelSpans(reading: GaugeReading, ceilings: Ceilings = DEFAULT_CEILINGS): Span[] {
-  const suffix: Span[] = reading.model ? [...SEP, { text: reading.model, tone: 'plain' }] : []
-  const { tokens, floor, window } = reading
-  const row: Span[] =
-    tokens === undefined || (floor === undefined && !(window > 0))
-      ? [{ text: '⛽ …', tone: 'dim' }]
-      : floor === undefined
-        ? unfloored(tokens, window, ceilings)
-        : bandSpans(Math.max(0, tokens - floor), tokens, window, ceilings)
+/** Whole percents, rounded down so the row never promises more than is left; 0% only when it is gone. */
+const fmtLeft = (left: number): string => (left > 0 && left < 1 ? '<1%' : `${Math.floor(left)}%`)
 
-  return [...row, ...suffix]
+/**
+ * The plan gauge: what is left of the 5-hour and weekly windows, each coloured on
+ * the shipped ratio scale by how much of it is used (a fit is of context windows,
+ * so it does not apply). It counts down where the fuel counts up, hence the one
+ * word on the row. Nothing at all when the engine reports no window.
+ */
+export function limitSpans(limits: readonly PlanLimit[]): Span[] {
+  if (limits.length === 0) {
+    return []
+  }
+
+  const windows = LIMIT_LABELS.flatMap(([kind, label]) => {
+    const limit = limits.find(each => each.kind === kind)
+
+    return limit === undefined
+      ? []
+      : [{ text: `${label} ${fmtLeft(limit.left)}`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
+  })
+
+  return [
+    { text: '⏳ ', tone: 'plain' },
+    ...windows.flatMap((span, i) => (i === 0 ? [span] : [...SEP, span])),
+    { text: ' left', tone: 'dim' },
+  ]
+}
+
+/** The whole row: the context gauge, then the plan's where there is one. */
+export function rowSpans(reading: GaugeReading, ceilings: Ceilings = DEFAULT_CEILINGS): Span[] {
+  const limits = limitSpans(reading.limits ?? [])
+
+  return [...fuelSpans(reading, ceilings), ...(limits.length > 0 ? [{ text: '   ', tone: 'plain' } as const, ...limits] : [])]
 }
 
 export const textOf = (spans: readonly Span[]): string => spans.map(span => span.text).join('')

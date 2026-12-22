@@ -1,4 +1,4 @@
-import type { On, RenderPropsOf, SessionCompactTrigger, SessionContextUsage, SessionMessage } from 'claude-code'
+import type { On, RenderPropsOf, SessionCompactTrigger, SessionContextUsage, SessionMessage, SessionRateLimit } from 'claude-code'
 import { describe, expect, mock, test, type Engine } from 'claude-code/testing'
 
 const PLUGIN = 'context-gauge'
@@ -9,6 +9,7 @@ const SESSION = { surface: 'terminal' as const, isInteractive: true, cwd: '/work
 
 const BAND: RenderPropsOf['AbovePrompt'] = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: false,
   maxRows: 12,
   bodyColumns: 100,
@@ -19,6 +20,8 @@ const BAND: RenderPropsOf['AbovePrompt'] = {
 /** The world beneath the plugin, in memory, and what the plugin asked of it. */
 type World = {
   context: SessionContextUsage
+  /** The plan's windows; empty off a subscription. */
+  rateLimits: SessionRateLimit[]
   files: Map<string, string>
   store: Map<string, unknown>
   /** Prompts the user has sent: what `$.session.turns()` answers. */
@@ -64,6 +67,7 @@ function worldOf(
 ): World {
   const world: World = {
     context,
+    rateLimits: [],
     files: new Map(Object.entries(files)),
     store: new Map(Object.entries(store)),
     turns,
@@ -84,7 +88,7 @@ function worldOf(
   on('store.keys', () => ({ value: [...world.store.keys()] }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.measure', ($, e) => ({ changed: e.changed }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: world.context, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: world.context, rateLimits: world.rateLimits } }))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.turns', () => (world.turnsAsked++, { value: world.turns }))
   on('session.messages', () => ({ value: world.messages }))
@@ -118,18 +122,62 @@ const NO_FLOOR = 0
 
 const SUMMARY = 'This session is being continued from a previous conversation that ran out of context.'
 
+// The statusLine's _ANSI, as Text props: 32, 33, 38;5;208, 1;31, 1;97;41.
+const TONE = {
+  GREEN: { color: 'green' },
+  YELLOW: { color: 'yellow' },
+  ORANGE: { color: '#ff8700' },
+  RED: { color: 'red', bold: true },
+  BLACK: { color: 'whiteBright', backgroundColor: 'red', bold: true },
+} as const
+const DIM = { dimColor: true }
+
 type Node = { type: string; props?: Record<string, unknown>; children?: (Node | string)[] }
 
 const flat = (node: Node | string): string => (typeof node === 'string' ? node : (node.children ?? []).map(flat).join(''))
 
-/** The fuel row's runs, as drawn: a bare string is the surface's own colour, a Text its props. */
-function runsOf(drawn: unknown): (string | { text: string; props: Record<string, unknown> | undefined })[] {
-  // The fuel row is the band's last child: the chain beneath draws above it.
-  const row = (drawn as Node).children?.at(-1)
+/**
+ * The mod's own Box: the one the fuel row sits straight in. Found, not assumed to be
+ * the root, which it was on Claude Code 2.1.289 and is not on 2.1.354: there the engine
+ * stacks each plugin's row under a Box of its own.
+ */
+function boxOf(node: Node | string | undefined): Node | undefined {
+  if (node === undefined || typeof node === 'string') {
+    return undefined
+  }
 
-  return (row && typeof row !== 'string' ? (row.children ?? []) : []).map(run =>
-    typeof run === 'string' ? run : { text: flat(run), props: run.props },
-  )
+  return node.children?.some(child => typeof child !== 'string' && child.type === 'Text' && flat(child).startsWith('⛽'))
+    ? node
+    : node.children?.map(boxOf).find(found => found !== undefined)
+}
+
+/** The fuel row: the last child of the mod's Box, under what the chain beneath drew. */
+function rowOf(drawn: unknown): Node | undefined {
+  const row = boxOf(drawn as Node | undefined)?.children?.at(-1)
+
+  return typeof row === 'string' ? undefined : row
+}
+
+/**
+ * The fuel row's runs, as drawn: a bare string is the surface's own colour, a Text its
+ * props, less the `weight` the desktop adds to a bold one of its own accord.
+ */
+const runsOf = (drawn: unknown): (string | { text: string; props: Record<string, unknown> })[] =>
+  (rowOf(drawn)?.children ?? []).map(run => {
+    if (typeof run === 'string') {
+      return run
+    }
+
+    const { weight: _, ...props } = run.props ?? {}
+
+    return { text: flat(run), props }
+  })
+
+/** The fuel row's text; undefined where no row is drawn. */
+const textOf = (drawn: unknown): string | undefined => {
+  const row = rowOf(drawn)
+
+  return row === undefined ? undefined : flat(row)
 }
 
 const said = (role: SessionMessage['role'], text: string): SessionMessage => ({ role, text, toolUses: [] })
@@ -151,46 +199,37 @@ describe('the band above the prompt', () => {
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
       const drawn = await ui.drawn()
-      const fuel = await ui.find({ type: 'Text', text: /ORANGE 140K/ })
+      const box = boxOf(drawn as Node | undefined)
 
-      expect(drawn, surface).toMatchObject({ type: 'Box', props: { flexDirection: 'column' } })
-      expect(fuel?.text, surface).toBe('⛽ 🟠 ORANGE 140K · 20% of 1M ⚑ checkpoint · Opus 5')
+      expect(box, surface).toMatchObject({ type: 'Box', props: { flexDirection: 'column' } })
+      // Two children, what next() returned and then the fuel row, which rowOf() takes as the last.
+      expect(box?.children, surface).toHaveLength(2)
+      expect(textOf(drawn), surface).toBe('⛽ 140K · 20%')
       expect(await ui.find({ text: 'another mod' }), surface).toBeDefined()
-      expect(JSON.stringify(drawn).indexOf('ORANGE'), surface).toBeGreaterThan(JSON.stringify(drawn).indexOf('another mod'))
-      expect(await ui.find({ type: 'Text', text: /^⛽ 🟠 ORANGE 140K$/ }), surface).toMatchObject({ props: { color: '#ff8700' } })
       await ui.unmount()
     }
   })
 
-  // The statusLine's _ANSI, as Text props: 32, 33, 38;5;208, 1;31, 1;97;41.
-  const TONE = {
-    GREEN: { color: 'green' },
-    YELLOW: { color: 'yellow' },
-    ORANGE: { color: '#ff8700' },
-    RED: { color: 'red', bold: true },
-    BLACK: { color: 'whiteBright', backgroundColor: 'red', bold: true },
-  } as const
-  const DIM = { dimColor: true }
   // Fill 60K seeds the floor; each case is a later fill, its working set, and what the row says.
   const BANDS_DRAWN = [
-    { name: 'GREEN', tokens: 70_000, head: '⛽ 🟢 GREEN 10K', share: '7% of 1M', flag: '' },
-    { name: 'YELLOW', tokens: 130_000, head: '⛽ 🟡 YELLOW 70K', share: '13% of 1M', flag: '' },
-    { name: 'ORANGE', tokens: 200_000, head: '⛽ 🟠 ORANGE 140K', share: '20% of 1M', flag: '⚑ checkpoint' },
-    { name: 'RED', tokens: 260_000, head: '⛽ 🔴 RED 200K', share: '26% of 1M', flag: '⚑ handoff soon' },
-    { name: 'BLACK', tokens: 400_000, head: '⛽ ⚫ BLACK 340K', share: '40% of 1M', flag: '⚑ HANDOFF NOW' },
+    { name: 'GREEN', tokens: 70_000, head: '⛽ 10K', share: '7%' },
+    { name: 'YELLOW', tokens: 130_000, head: '⛽ 70K', share: '13%' },
+    { name: 'ORANGE', tokens: 200_000, head: '⛽ 140K', share: '20%' },
+    { name: 'RED', tokens: 260_000, head: '⛽ 200K', share: '26%' },
+    { name: 'BLACK', tokens: 400_000, head: '⛽ 340K', share: '40%' },
   ] as const
 
   test('every band is drawn in its statusLine colour, run by run, on both surfaces', async ($, on) => {
     // A colour a surface refuses fails the whole tree, and the engine then draws its
     // own: nothing, here, so the other mods' rows in this band would vanish with ours.
-    // Every run is pinned, not the lead one: the window share, the flag, the dim dots.
+    // Every run is pinned, not the lead one: the colour is the only thing naming the band.
     const world = worldOf(on, { tokens: 60_000, window: 1_000_000 })
     const clock = mock.clock(on)
 
     await $.session.start(SESSION)
     await clock.settle()
 
-    for (const { name, tokens, head, share, flag } of BANDS_DRAWN) {
+    for (const { name, tokens, head, share } of BANDS_DRAWN) {
       world.context = { tokens, window: 1_000_000 }
       await clock.advance(1_500)
 
@@ -203,11 +242,6 @@ describe('the band above the prompt', () => {
           { text: '·', props: DIM },
           ' ',
           { text: share, props: TONE[name] },
-          ...(flag ? [' ', { text: flag, props: TONE[name] }] : []),
-          ' ',
-          { text: '·', props: DIM },
-          ' ',
-          'Opus 5',
         ])
         await ui.unmount()
       }
@@ -240,8 +274,7 @@ describe('the band above the prompt', () => {
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
-      expect(await ui.find({ type: 'Text', text: /^⛽ …$/ }), surface).toMatchObject({ props: { dimColor: true } })
-      expect(await ui.find({ text: /GREEN|YELLOW|ORANGE|RED|BLACK/ }), surface).toBeUndefined()
+      expect(runsOf(await ui.drawn()), surface).toEqual([{ text: '⛽ …', props: DIM }])
       await ui.unmount()
     }
   })
@@ -270,16 +303,15 @@ describe('the band above the prompt', () => {
 
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: { ...BAND, bodyColumns: 30 } })
-      const row = await ui.find({ type: 'Text', text: /^⛽ 🟠 ORANGE 140K · 20% of 1M ⚑ checkpoint · Opus 5$/ })
-
       // The engine refuses a tree that puts its own node (what next() returned) under a Box with a
       // `width` prop ("does not validate ... drawing the engine's own"), and then no mod's band is drawn.
       // The Box takes the band's width from its parent; the row truncates inside it.
       const drawn = await ui.drawn()
+      const box = boxOf(drawn as Node | undefined)
 
-      expect(drawn, surface).toMatchObject({ type: 'Box', props: { flexDirection: 'column' } })
-      expect((drawn as Node | undefined)?.props, surface).not.toHaveProperty('width')
-      expect(row, surface).toMatchObject({ props: { wrap: 'truncate-end' } })
+      expect(box, surface).toMatchObject({ type: 'Box', props: { flexDirection: 'column' } })
+      expect(box?.props, surface).not.toHaveProperty('width')
+      expect(rowOf(drawn), surface).toMatchObject({ type: 'Text', props: { wrap: 'truncate-end' } })
       await ui.unmount()
     }
   })
@@ -292,11 +324,10 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /^⛽ …$/ })).toMatchObject({ props: { dimColor: true } })
-    expect(await ui.find({ text: /GREEN|YELLOW|ORANGE|RED|BLACK/ })).toBeUndefined()
+    expect(runsOf(await ui.drawn())).toEqual([{ text: '⛽ …', props: DIM }])
   })
 
-  test('a failed model lookup drops the model, never the band', async ($, on) => {
+  test('a failed model lookup never costs the band', async ($, on) => {
     worldOf(on, { tokens: 200_000, window: 1_000_000 }, { store: { 'floor:session-1': 60_000 }, model: null })
     const clock = mock.clock(on)
 
@@ -304,7 +335,7 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect((await ui.find({ type: 'Text', text: /ORANGE 140K/ }))?.text).toBe('⛽ 🟠 ORANGE 140K · 20% of 1M ⚑ checkpoint')
+    expect(textOf(await ui.drawn())).toBe('⛽ 140K · 20%')
   })
 
   // A 70K working set: YELLOW on the shipped ceilings, GREEN on FIT, ORANGE on OTHER_FIT.
@@ -321,7 +352,7 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /^⛽ 🟡 YELLOW 70K · 13% of 1M · Opus 5$/ })).toBeDefined()
+    expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 70K', props: TONE.YELLOW })
   })
 
   test('bands against a published fit', async ($, on) => {
@@ -332,7 +363,7 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /^⛽ 🟢 GREEN 70K · 13% of 1M · Opus 5$/ })).toBeDefined()
+    expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 70K', props: TONE.GREEN })
   })
 
   test('CONTEXT_GAUGE_THRESHOLDS names the fit, ~ expanded, over the default file', async ($, on) => {
@@ -350,7 +381,69 @@ describe('the band above the prompt', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /^⛽ 🟢 GREEN 70K · 13% of 1M · Opus 5$/ })).toBeDefined()
+    expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 70K', props: TONE.GREEN })
+  })
+})
+
+describe('the plan gauge', () => {
+  const at = (ms: number): string => new Date(ms).toISOString()
+
+  test('is drawn beside the fuel on every surface, each window in its own colour', async ($, on) => {
+    const world = worldOf(on, ORANGE, { store: { 'floor:session-1': 60_000 } })
+    const clock = mock.clock(on)
+
+    world.rateLimits = [
+      { kind: 'seven_day', percentUsed: 90, resetsAt: at(clock.now() + 86_400_000) },
+      { kind: 'five_hour', percentUsed: 38, resetsAt: at(clock.now() + 3_600_000) },
+    ]
+    await $.session.start(SESSION)
+    await clock.settle()
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
+
+      expect(runsOf(await ui.drawn()), surface).toEqual([
+        { text: '⛽ 140K', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '20%', props: TONE.ORANGE },
+        '   ', '⏳ ', { text: '5h 62%', props: TONE.GREEN }, ' ', { text: '·', props: DIM }, ' ', { text: 'wk 10%', props: TONE.RED },
+        { text: ' left', props: DIM },
+      ])
+      await ui.unmount()
+    }
+  })
+
+  test('follows a measurement that moved only the limits', async ($, on) => {
+    const world = worldOf(on, ORANGE, { store: { 'floor:session-1': 60_000 } })
+    const clock = mock.clock(on)
+
+    await $.session.start(SESSION)
+    await clock.settle()
+    await $.session.measure({ context: ORANGE, rateLimits: [{ kind: 'seven_day', percentUsed: 59 }], changed: ['rateLimits'] })
+
+    expect(world.writes.at(-1)).toEqual({ ...ORANGE, floor: 60_000, model: 'Opus 5', limits: [{ kind: 'seven_day', left: 41 }] })
+  })
+
+  test('an idle session drops a window once it resets, with no response to say so', async ($, on) => {
+    const world = worldOf(on, ORANGE, { store: { 'floor:session-1': 60_000 } })
+    const clock = mock.clock(on)
+
+    world.rateLimits = [
+      { kind: 'five_hour', percentUsed: 97, resetsAt: at(clock.now() + 60_000) },
+      { kind: 'seven_day', percentUsed: 59, resetsAt: at(clock.now() + 86_400_000) },
+    ]
+    await $.session.start(SESSION)
+    await clock.settle()
+
+    const text = async (): Promise<string | undefined> => {
+      const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
+      const drawn = textOf(await ui.drawn())
+      await ui.unmount()
+
+      return drawn
+    }
+
+    expect(await text()).toBe('⛽ 140K · 20%   ⏳ 5h 3% · wk 41% left')
+    await clock.advance(61_500)
+    expect(await text()).toBe('⛽ 140K · 20%   ⏳ wk 41% left')
   })
 })
 
@@ -415,7 +508,7 @@ describe('the floor', () => {
     await clock.advance(1_500)
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /RED 120K/ })).toBeDefined()
+    expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 120K', props: TONE.RED })
   })
 
   for (const [what, rows] of [
@@ -441,7 +534,7 @@ describe('the floor', () => {
       for (const surface of SURFACES) {
         const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
-        expect(await ui.find({ type: 'Text', text: /^⛽ 🔴 RED 120K$/ }), surface).toBeDefined()
+        expect(runsOf(await ui.drawn())[0], surface).toEqual({ text: '⛽ 120K', props: TONE.RED })
         await ui.unmount()
       }
     })
@@ -468,13 +561,8 @@ describe('the floor', () => {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
       // The fill and its window share are measured, so they are drawn; the working set is not,
-      // so no band is named (41% is GREEN on the ratio axis, which would be a false GREEN).
-      expect((await ui.find({ type: 'Text', text: /floor\?/ }))?.text, surface).toBe('⛽ 410K of 1M · 41% · floor? · Opus 5')
-      expect(await ui.find({ text: /GREEN|YELLOW|ORANGE|RED|BLACK/ }), surface).toBeUndefined()
-      expect(runsOf(await ui.drawn()), surface).toEqual([
-        '⛽ 410K of 1M', ' ', { text: '·', props: { dimColor: true } }, ' ', '41%', ' ', { text: '·', props: { dimColor: true } }, ' ',
-        { text: 'floor?', props: { dimColor: true } }, ' ', { text: '·', props: { dimColor: true } }, ' ', 'Opus 5',
-      ])
+      // so no band's colour is taken (41% is GREEN on the ratio axis, which would be a false GREEN).
+      expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 410K?', ' ', { text: '·', props: DIM }, ' ', '41%'])
       await ui.unmount()
     }
   })
@@ -489,13 +577,9 @@ describe('the floor', () => {
 
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
-      const orange = { color: '#ff8700' }
 
       expect(runsOf(await ui.drawn()), surface).toEqual([
-        { text: '⛽ 🟠 ORANGE 720K of 1M', props: orange }, ' ', { text: '·', props: { dimColor: true } }, ' ',
-        { text: '72%', props: orange }, ' ', { text: '·', props: { dimColor: true } }, ' ',
-        { text: 'floor?', props: { dimColor: true } }, ' ', { text: '⚑ compaction near', props: orange }, ' ',
-        { text: '·', props: { dimColor: true } }, ' ', 'Opus 5',
+        { text: '⛽ 720K?', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '72%', props: TONE.ORANGE },
       ])
       await ui.unmount()
     }
@@ -517,7 +601,7 @@ describe('the floor', () => {
 
       const early = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-      expect((await early.find({ type: 'Text', text: /^⛽ …/ }))?.text).toBe('⛽ … · Opus 5')
+      expect(textOf(await early.drawn())).toBe('⛽ …')
       await early.unmount()
 
       world.turns = 2
@@ -532,8 +616,7 @@ describe('the floor', () => {
       for (const surface of SURFACES) {
         const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
-        expect((await ui.find({ type: 'Text', text: /floor\?/ }))?.text, surface).toBe('⛽ 60K of 200K · 30% · floor? · Opus 5')
-        expect(await ui.find({ text: /GREEN|YELLOW|ORANGE|RED|BLACK/ }), surface).toBeUndefined()
+        expect(runsOf(await ui.drawn()), surface).toEqual(['⛽ 60K?', ' ', { text: '·', props: DIM }, ' ', '30%'])
         await ui.unmount()
       }
     })
@@ -591,7 +674,7 @@ describe('the floor', () => {
           const ui = await $.ui.mount({ plugin: PLUGIN, surface, component: 'AbovePrompt', props: BAND })
 
           // The fill is still drawn, as the window share; the summary's size is not a working set.
-          expect((await ui.find({ type: 'Text', text: /floor\?/ }))?.text, surface).toBe('⛽ 50K of 200K · 25% · floor? · Opus 5')
+          expect(textOf(await ui.drawn()), surface).toBe('⛽ 50K? · 25%')
           await ui.unmount()
         }
       })
@@ -626,7 +709,7 @@ describe('the floor', () => {
 
       const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-      expect((await ui.find({ type: 'Text', text: /floor\?/ }))?.text).toBe('⛽ 50K of 200K · 25% · floor? · Opus 5')
+      expect(textOf(await ui.drawn())).toBe('⛽ 50K? · 25%')
     })
 
     test('seeded before one, the floor stands: the policy is never to reset it', async ($, on) => {
@@ -643,7 +726,7 @@ describe('the floor', () => {
 
       const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-      expect((await ui.find({ type: 'Text', text: /GREEN/ }))?.text).toBe('⛽ 🟢 GREEN 0K · 15% of 200K · Opus 5')
+      expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 0K', props: TONE.GREEN })
     })
   })
 
@@ -670,7 +753,7 @@ describe('the floor', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND })
 
-    expect(await ui.find({ type: 'Text', text: /ORANGE 140K/ })).toBeDefined()
+    expect(runsOf(await ui.drawn())[0]).toEqual({ text: '⛽ 140K', props: TONE.ORANGE })
   })
 })
 

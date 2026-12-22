@@ -1321,12 +1321,6 @@ class TestModParity(unittest.TestCase):
     THRESHOLDS = ("GREEN_MAX", "YELLOW_MAX", "ORANGE_MAX", "RED_MAX",
                   "RATIO_GREEN_MAX", "RATIO_YELLOW_MAX", "RATIO_ORANGE_MAX", "RATIO_RED_MAX",
                   "COMPACTION_WARN_RATIO")
-    # Each flag constant, and a (band, axis) that band_flag() answers it for.
-    FLAGS = {"FLAG_CHECKPOINT": ("ORANGE", "working set"),
-             "FLAG_COMPACTION_NEAR": ("ORANGE", "window ratio"),
-             "FLAG_HANDOFF_SOON": ("RED", "working set"),
-             "FLAG_COMPACTION_IMMINENT": ("RED", "both"),
-             "FLAG_HANDOFF_NOW": ("BLACK", "working set")}
 
     def _source(self, name):
         with open(os.path.join(self.ROOT, "hooks", name), encoding="utf-8") as fh:
@@ -1343,12 +1337,6 @@ class TestModParity(unittest.TestCase):
         for name in self.THRESHOLDS:
             self.assertIn(name, found, f"hooks/gauge.ts no longer declares {name}")
             self.assertEqual(found[name], getattr(gauge, name), f"{name} differs between the gauges")
-
-    def test_flags_match(self):
-        found = dict(re.findall(r"^export const (FLAG_[A-Z_]+) = '([^']*)'$", self._source("gauge.ts"), re.M))
-        self.assertEqual(set(found), set(self.FLAGS))
-        for const, (name, source) in self.FLAGS.items():
-            self.assertEqual(found[const], gauge.band_flag(name, source), f"{const} differs")
 
     def test_sample_ack_matches(self):
         found = re.findall(r"^const SAMPLE_ACK = '([^']*)'$", self._source("register.tsx"), re.M)
@@ -1369,9 +1357,10 @@ class TestModParity(unittest.TestCase):
             found[name] = f"\033[{';'.join(sgr)}m"
         self.assertEqual(found, gauge._ANSI)
 
-    def test_band_names_and_emoji_match(self):
-        found = re.findall(r"\{ name: '([A-Z]+)', emoji: '([^']+)' \}", self._source("gauge.ts"))
-        self.assertEqual(found, [(b[1], b[2]) for b in gauge.BANDS])
+    def test_band_names_match(self):
+        found = re.findall(r"^export const BANDS: .* = \[(.*)\]$", self._source("gauge.ts"), re.M)
+        self.assertEqual(len(found), 1, "hooks/gauge.ts no longer declares BANDS on one line")
+        self.assertEqual(re.findall(r"'([A-Z]+)'", found[0]), [b[1] for b in gauge.BANDS])
 
     def test_shared_band_cases(self):
         ansi = re.compile(r"\x1b\[[0-9;]*m")

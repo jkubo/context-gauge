@@ -1,5 +1,13 @@
 // The state contract of the context-gauge mod: every value it keeps in `$.state`.
 
+/** What is left of one of the plan's rate-limit windows. */
+export type PlanLimit = {
+  /** The window, as the engine names it. */
+  kind: 'five_hour' | 'seven_day'
+  /** Percent of it left, 0 to 100, at the session's last response. */
+  left: number
+}
+
 /**
  * One measurement of the live context window, as the band draws it.
  *
@@ -16,8 +24,13 @@ export type GaugeReading = {
   window: number
   /** The fill of the session's first response; the working set is measured from it. */
   floor?: number
-  /** The session's model, as the engine names it, made safe to draw. */
+  /** The session's model, as the engine names it, made safe to draw: the calibration sample's, not the row's. */
   model?: string
+  /**
+   * What is left of the plan's windows, the 5-hour one first. Absent where the
+   * engine reports none: off a subscription, or before the first reading.
+   */
+  limits?: PlanLimit[]
 }
 
 declare module 'claude-code' {
