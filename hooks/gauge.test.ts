@@ -198,12 +198,12 @@ describe('the plan gauge', () => {
   const drawn = (...limits: Parameters<typeof planLimits>[0][number][]) => textOf(limitSpans(planLimits(limits, NOW)))
 
   test('is what is left of the 5-hour window, then of the week, whatever order they came in', () => {
-    expect(drawn(FIVE, WEEK)).toBe('⏳ 2h 62% left · weekly 81% left')
-    expect(drawn(WEEK, FIVE)).toBe('⏳ 2h 62% left · weekly 81% left')
+    expect(drawn(FIVE, WEEK)).toBe('⏳ 2h 62% left · 4d 81% left')
+    expect(drawn(WEEK, FIVE)).toBe('⏳ 2h 62% left · 4d 81% left')
   })
 
   test('draws only the windows the plan has, and nothing where it has none', () => {
-    expect(drawn(WEEK)).toBe('⏳ weekly 81% left')
+    expect(drawn(WEEK)).toBe('⏳ 4d 81% left')
     expect(drawn(FIVE)).toBe('⏳ 2h 62% left')
     expect(drawn()).toBe('')
     // A gateway's spend limit is not a plan window.
@@ -212,8 +212,8 @@ describe('the plan gauge', () => {
   })
 
   test('drops a window whose reset has passed: the figure is of a window that is over', () => {
-    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ weekly 81% left')
-    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 1m 3% left · weekly 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ 4d 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 1m 3% left · 4d 81% left')
     // No reset time, nothing to judge by: the figure stands.
     expect(drawn({ kind: 'five_hour', percentUsed: 38 })).toBe('⏳ 5h 62% left')
   })
@@ -224,6 +224,14 @@ describe('the plan gauge', () => {
     expect([300, 270, 269, 180, 90, 89, 60, 59, 45, 1, 0.01].map(at)).toEqual(['5h', '5h', '4h', '3h', '2h', '1h', '1h', '59m', '45m', '1m', '1m'])
     // A time that does not parse is no time: the window keeps its name.
     expect(drawn({ ...FIVE, resetsAt: 'soon' })).toBe('⏳ 5h 62% left')
+  })
+
+  test('the weekly window goes by days, and keeps its name in its last day, when hours could be the 5-hour one', () => {
+    const at = (hours: number) => drawn({ ...WEEK, resetsAt: new Date(NOW + hours * 3_600_000).toISOString() })
+
+    expect([168, 132, 131, 36, 35, 24, 23.5].map(at)).toEqual(['7d', '6d', '5d', '2d', '1d', '1d', '1d'].map(days => `⏳ ${days} 81% left`))
+    expect([23.4, 5, 1, 0.75].map(at)).toEqual(['23h', '5h', '1h', '45m'].map(time => `⏳ weekly ${time} 81% left`))
+    expect(drawn({ kind: 'seven_day', percentUsed: 19 })).toBe('⏳ weekly 81% left')
   })
 
   test('rounds down, reads 0% only when nothing is left, and never goes below it', () => {
@@ -240,7 +248,7 @@ describe('the plan gauge', () => {
 
     const limits = planLimits([{ ...FIVE, percentUsed: 90 }, WEEK], NOW)
     const fit = ceilingsOf({ ratio: [0.01, 0.02, 0.03, 0.04, Infinity] })
-    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(2h|weekly) /.test(span.text)).map(span => span.tone)
+    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(2h|4d) /.test(span.text)).map(span => span.tone)
 
     expect(tones).toEqual(['RED', 'GREEN'])
   })
@@ -248,7 +256,7 @@ describe('the plan gauge', () => {
   test('stands beside the fuel gauge, with or without a reading of the window', () => {
     const limits = planLimits([FIVE, WEEK], NOW)
 
-    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 2h 62% left · weekly 81% left')
-    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 2h 62% left · weekly 81% left')
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 2h 62% left · 4d 81% left')
+    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 2h 62% left · 4d 81% left')
   })
 })
