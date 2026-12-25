@@ -198,13 +198,13 @@ describe('the plan gauge', () => {
   const drawn = (...limits: Parameters<typeof planLimits>[0][number][]) => textOf(limitSpans(planLimits(limits, NOW)))
 
   test('is what is left of the 5-hour window, then of the week, whatever order they came in', () => {
-    expect(drawn(FIVE, WEEK)).toBe('⏳ 5h 62% left · weekly 81% left')
-    expect(drawn(WEEK, FIVE)).toBe('⏳ 5h 62% left · weekly 81% left')
+    expect(drawn(FIVE, WEEK)).toBe('⏳ 2h 62% left · weekly 81% left')
+    expect(drawn(WEEK, FIVE)).toBe('⏳ 2h 62% left · weekly 81% left')
   })
 
   test('draws only the windows the plan has, and nothing where it has none', () => {
     expect(drawn(WEEK)).toBe('⏳ weekly 81% left')
-    expect(drawn(FIVE)).toBe('⏳ 5h 62% left')
+    expect(drawn(FIVE)).toBe('⏳ 2h 62% left')
     expect(drawn()).toBe('')
     // A gateway's spend limit is not a plan window.
     expect(drawn({ kind: 'spend_limit', percentUsed: 40 })).toBe('')
@@ -213,16 +213,24 @@ describe('the plan gauge', () => {
 
   test('drops a window whose reset has passed: the figure is of a window that is over', () => {
     expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:00Z' }, WEEK)).toBe('⏳ weekly 81% left')
-    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 5h 3% left · weekly 81% left')
+    expect(drawn({ ...FIVE, percentUsed: 97, resetsAt: '2026-01-01T12:00:01Z' }, WEEK)).toBe('⏳ 1m 3% left · weekly 81% left')
     // No reset time, nothing to judge by: the figure stands.
     expect(drawn({ kind: 'five_hour', percentUsed: 38 })).toBe('⏳ 5h 62% left')
   })
 
+  test('the 5-hour window goes by the time to its reset: hours, then minutes, never 0m', () => {
+    const at = (minutes: number) => drawn({ ...FIVE, resetsAt: new Date(NOW + minutes * 60_000).toISOString() }).split(' ')[1]
+
+    expect([300, 270, 269, 180, 90, 89, 60, 59, 45, 1, 0.01].map(at)).toEqual(['5h', '5h', '4h', '3h', '2h', '1h', '1h', '59m', '45m', '1m', '1m'])
+    // A time that does not parse is no time: the window keeps its name.
+    expect(drawn({ ...FIVE, resetsAt: 'soon' })).toBe('⏳ 5h 62% left')
+  })
+
   test('rounds down, reads 0% only when nothing is left, and never goes below it', () => {
-    expect(drawn({ ...FIVE, percentUsed: 37.1 })).toBe('⏳ 5h 62% left')
-    expect(drawn({ ...FIVE, percentUsed: 99.6 })).toBe('⏳ 5h <1% left')
-    expect(drawn({ ...FIVE, percentUsed: 100 })).toBe('⏳ 5h 0% left')
-    expect(drawn({ ...FIVE, percentUsed: 104 })).toBe('⏳ 5h 0% left')
+    expect(drawn({ ...FIVE, percentUsed: 37.1 })).toBe('⏳ 2h 62% left')
+    expect(drawn({ ...FIVE, percentUsed: 99.6 })).toBe('⏳ 2h <1% left')
+    expect(drawn({ ...FIVE, percentUsed: 100 })).toBe('⏳ 2h 0% left')
+    expect(drawn({ ...FIVE, percentUsed: 104 })).toBe('⏳ 2h 0% left')
   })
 
   test('each window has its own colour, and a context-window fit does not move it', () => {
@@ -232,7 +240,7 @@ describe('the plan gauge', () => {
 
     const limits = planLimits([{ ...FIVE, percentUsed: 90 }, WEEK], NOW)
     const fit = ceilingsOf({ ratio: [0.01, 0.02, 0.03, 0.04, Infinity] })
-    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(5h|weekly) /.test(span.text)).map(span => span.tone)
+    const tones = rowSpans({ window: 1_000_000, limits }, fit).filter(span => /^(2h|weekly) /.test(span.text)).map(span => span.tone)
 
     expect(tones).toEqual(['RED', 'GREEN'])
   })
@@ -240,7 +248,7 @@ describe('the plan gauge', () => {
   test('stands beside the fuel gauge, with or without a reading of the window', () => {
     const limits = planLimits([FIVE, WEEK], NOW)
 
-    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 5h 62% left · weekly 81% left')
-    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 5h 62% left · weekly 81% left')
+    expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 2h 62% left · weekly 81% left')
+    expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 2h 62% left · weekly 81% left')
   })
 })
