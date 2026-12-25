@@ -6,6 +6,11 @@ export type PlanLimit = {
   kind: 'five_hour' | 'seven_day'
   /** Percent of it left, 0 to 100, at the session's last response. */
   left: number
+  /**
+   * How long until it resets, as the row words it (`2h`, `45m`): the 5-hour
+   * window's alone, and absent where the engine gives no reset time.
+   */
+  resetsIn?: string
 }
 
 /**

@@ -297,8 +297,26 @@ export function staleFloorKeys(keys: readonly string[], kept: number = FLOORS_KE
 
 // ── The plan's limits ──────────────────────────────────────────────────────────
 
-/** The windows drawn, in this order. A gateway's `spend_limit` is not a plan window. */
+/**
+ * The windows drawn, in this order, and what each is called. The 5-hour one goes by
+ * its name only until its reset time is known (resetsIn). A gateway's `spend_limit`
+ * is not a plan window.
+ */
 const LIMIT_LABELS = [['five_hour', '5h'], ['seven_day', 'weekly']] as const
+
+/**
+ * The time to a reset as the row words it: the nearest hour, then minutes under an
+ * hour, rounded up so it never reads 0m. Undefined for a time that does not parse.
+ */
+function resetsIn(resetsAt: string | undefined, now: number): string | undefined {
+  const minutes = Math.ceil((Date.parse(resetsAt ?? '') - now) / 60_000)
+
+  if (!Number.isFinite(minutes)) {
+    return undefined
+  }
+
+  return minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
+}
 
 /**
  * What is left of each plan window the engine reports. A plan without a window
@@ -312,9 +330,13 @@ export function planLimits(rateLimits: readonly { kind: string; percentUsed: num
   return LIMIT_LABELS.flatMap(([kind]) => {
     const found = rateLimits.find(limit => limit.kind === kind)
 
-    return found === undefined || (found.resetsAt !== undefined && Date.parse(found.resetsAt) <= now)
-      ? []
-      : [{ kind, left: Math.max(0, 100 - found.percentUsed) }]
+    if (found === undefined || (found.resetsAt !== undefined && Date.parse(found.resetsAt) <= now)) {
+      return []
+    }
+
+    const countdown = kind === 'five_hour' ? resetsIn(found.resetsAt, now) : undefined
+
+    return [{ kind, left: Math.max(0, 100 - found.percentUsed), ...(countdown !== undefined && { resetsIn: countdown }) }]
   })
 }
 
@@ -377,7 +399,7 @@ export function limitSpans(limits: readonly PlanLimit[]): Span[] {
 
     return limit === undefined
       ? []
-      : [{ text: `${label} ${fmtLeft(limit.left)} left`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
+      : [{ text: `${limit.resetsIn ?? label} ${fmtLeft(limit.left)} left`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
   })
 
   return [
