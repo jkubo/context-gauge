@@ -404,7 +404,7 @@ describe('the plan gauge', () => {
 
       expect(runsOf(await ui.drawn()), surface).toEqual([
         { text: '⛽ 140K', props: TONE.ORANGE }, ' ', { text: '·', props: DIM }, ' ', { text: '20% used', props: TONE.ORANGE },
-        '   ', '⏳ ', { text: '1h 62% left', props: TONE.GREEN }, ' ', { text: '·', props: DIM }, ' ', { text: 'weekly 10% left', props: TONE.RED },
+        '   ', '⏳ ', { text: '1h 62% left', props: TONE.GREEN }, ' ', { text: '·', props: DIM }, ' ', { text: '1d 10% left', props: TONE.RED },
       ])
       await ui.unmount()
     }
@@ -426,8 +426,8 @@ describe('the plan gauge', () => {
     const clock = mock.clock(on)
 
     world.rateLimits = [
-      { kind: 'five_hour', percentUsed: 97, resetsAt: at(clock.now() + 7_200_000) },
-      { kind: 'seven_day', percentUsed: 59, resetsAt: at(clock.now() + 86_400_000) },
+      { kind: 'five_hour', percentUsed: 97, resetsAt: at(clock.now() + 90_000) },
+      { kind: 'seven_day', percentUsed: 59, resetsAt: at(clock.now() + 23.5 * 3_600_000) },
     ]
     await $.session.start(SESSION)
     await clock.settle()
@@ -440,11 +440,11 @@ describe('the plan gauge', () => {
       return drawn
     }
 
-    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ 2h 3% left · weekly 41% left')
-    await clock.advance(6_300_000)
-    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ 15m 3% left · weekly 41% left')
-    await clock.advance(901_500)
-    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ weekly 41% left')
+    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ 2m 3% left · 1d 41% left')
+    await clock.advance(45_000)
+    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ 1m 3% left · 1d 41% left')
+    await clock.advance(46_500)
+    expect(await text()).toBe('⛽ 140K · 20% used   ⏳ weekly 23h 41% left')
   })
 })
 

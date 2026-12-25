@@ -158,13 +158,13 @@ Claude Code **2.1.287** added mods: plugins of function hooks that can draw insi
 interface. This repository is one. Installed, it draws two gauges directly above the prompt:
 
 ```
-⛽ 140K · 20% used   ⏳ 2h 62% left · weekly 81% left
+⛽ 140K · 20% used   ⏳ 2h 62% left · 6d 81% left
 ```
 
 ⛽ is the context: the working set, and the share of the window filled. ⏳ is the plan: what is
-**left** of the 5-hour and weekly limits, the 5-hour one led by the time until it resets: `2h`
-above, then minutes in the last hour. The row never names the band: the colour is the band
-(green, yellow, orange, red, then white on red for BLACK).
+**left** of the 5-hour and weekly limits, each led by the time until it resets: `2h` and `6d`
+above, `45m` in the last hour, `weekly 20h` in the week's last day. The row never names the
+band: the colour is the band (green, yellow, orange, red, then white on red for BLACK).
 
 ```
 /plugin marketplace add jkubo/context-gauge

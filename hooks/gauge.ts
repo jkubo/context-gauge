@@ -298,15 +298,15 @@ export function staleFloorKeys(keys: readonly string[], kept: number = FLOORS_KE
 // ── The plan's limits ──────────────────────────────────────────────────────────
 
 /**
- * The windows drawn, in this order, and what each is called. The 5-hour one goes by
- * its name only until its reset time is known (resetsIn). A gateway's `spend_limit`
- * is not a plan window.
+ * The windows drawn, in this order, and the name each has when its reset time is not
+ * known (limitName). A gateway's `spend_limit` is not a plan window.
  */
 const LIMIT_LABELS = [['five_hour', '5h'], ['seven_day', 'weekly']] as const
 
 /**
- * The time to a reset as the row words it: the nearest hour, then minutes under an
- * hour, rounded up so it never reads 0m. Undefined for a time that does not parse.
+ * The time to a reset as the row words it: the nearest day, then the nearest hour,
+ * then minutes under an hour, rounded up so it never reads 0m. Undefined for a time
+ * that does not parse.
  */
 function resetsIn(resetsAt: string | undefined, now: number): string | undefined {
   const minutes = Math.ceil((Date.parse(resetsAt ?? '') - now) / 60_000)
@@ -315,7 +315,13 @@ function resetsIn(resetsAt: string | undefined, now: number): string | undefined
     return undefined
   }
 
-  return minutes < 60 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
+  if (minutes < 60) {
+    return `${minutes}m`
+  }
+
+  const hours = Math.round(minutes / 60)
+
+  return hours < 24 ? `${hours}h` : `${Math.round(minutes / 1440)}d`
 }
 
 /**
@@ -334,7 +340,7 @@ export function planLimits(rateLimits: readonly { kind: string; percentUsed: num
       return []
     }
 
-    const countdown = kind === 'five_hour' ? resetsIn(found.resetsAt, now) : undefined
+    const countdown = resetsIn(found.resetsAt, now)
 
     return [{ kind, left: Math.max(0, 100 - found.percentUsed), ...(countdown !== undefined && { resetsIn: countdown }) }]
   })
@@ -384,6 +390,19 @@ export function fuelSpans({ tokens, floor, window }: GaugeReading, ceilings: Cei
 const fmtLeft = (left: number): string => (left > 0 && left < 1 ? '<1%' : `${Math.floor(left)}%`)
 
 /**
+ * What a window goes by: the time to its reset. Only the weekly one is ever days
+ * away, so days need no name; in its last day it keeps its name, or `3h` would read
+ * as the 5-hour window.
+ */
+function limitName(limit: PlanLimit, label: string): string {
+  if (limit.resetsIn === undefined) {
+    return label
+  }
+
+  return limit.kind === 'seven_day' && !limit.resetsIn.endsWith('d') ? `${label} ${limit.resetsIn}` : limit.resetsIn
+}
+
+/**
  * The plan gauge: what is left of the 5-hour and weekly windows, each coloured on
  * the shipped ratio scale by how much of it is used (a fit is of context windows,
  * so it does not apply). They count down where the fuel counts up, so every
@@ -399,7 +418,7 @@ export function limitSpans(limits: readonly PlanLimit[]): Span[] {
 
     return limit === undefined
       ? []
-      : [{ text: `${limit.resetsIn ?? label} ${fmtLeft(limit.left)} left`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
+      : [{ text: `${limitName(limit, label)} ${fmtLeft(limit.left)} left`, tone: BANDS[bandIndex((100 - limit.left) / 100, RATIO_CEILINGS)] ?? 'BLACK' }]
   })
 
   return [
