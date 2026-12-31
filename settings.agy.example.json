@@ -1,0 +1,11 @@
+{
+  "_comment": "Antigravity CLI (agy): merge into ~/.gemini/antigravity-cli/settings.json, or run `/statusline ~/.local/bin/context-gauge` inside agy. Set stack_with_default to true to keep agy's built-in status line above the gauge row.",
+
+  "statusLine": {
+    "type": "command",
+    "command": "~/.local/bin/context-gauge",
+    "enabled": true,
+    "padding": 0,
+    "stack_with_default": true
+  }
+}
