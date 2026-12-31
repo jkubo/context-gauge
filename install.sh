@@ -67,7 +67,14 @@ Quick check:
     }
   }
 
-See settings.example.json and hooks.grok.example.json.
+See settings.example.json, settings.agy.example.json, and hooks.grok.example.json.
+
+── Antigravity CLI (~/.gemini/antigravity-cli/settings.json) ──
+
+  /statusline $DEST
+
+  or in settings.json (with stack_with_default to keep agy's default bar):
+  "statusLine": { "type": "command", "command": "$DEST", "enabled": true, "padding": 0, "stack_with_default": true }
 
 ── uvx / pip (no local clone) ──
 

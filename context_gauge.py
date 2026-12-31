@@ -28,6 +28,10 @@ Supported harnesses (auto-detected from stdin / env):
     (contextTokensUsed, contextWindowTokens). Floor self-calibrated per session
     and re-seeded after auto-compact.
 
+  • **Antigravity CLI (agy)** — statusLine bar.
+    Reads ``context_window.current_usage`` + ``transcript_path`` floor and
+    renders the 5-hour and weekly ``quota`` buckets beside the fuel gauge.
+
 WHAT IT MEASURES — WORKING SET, NOT RAW FILL:
 
     working = current_fill − session_floor
@@ -83,11 +87,13 @@ CLI:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -723,6 +729,384 @@ def reading_grok(session_id: str, workspace: str | None = None):
     return reading_grok_signals(sig, session_id)
 
 
+# ── Antigravity CLI (agy): statusLine + plan limits ──────────────────────────
+
+_LIMIT_LABELS = (("five_hour", "5h"), ("seven_day", "weekly"))
+_AGY_FIVE_HOUR_RE = re.compile(r"^(.*?)(?:^|[-_])(5h|5-?hour|five[-_ ]?hour)$")
+_AGY_WEEKLY_RE = re.compile(r"^(.*?)(?:^|[-_])(weekly|week|7d|7-?day|seven[-_ ]?day)$")
+_FRAC_SEC_RE = re.compile(r"(\.\d+)")
+
+
+def _looks_like_agy(data) -> bool:
+    """Antigravity CLI statusLine payloads always carry product == 'antigravity'."""
+    return isinstance(data, dict) and str(data.get("product") or "").strip().lower() == "antigravity"
+
+
+def _compute_fill_agy(obj) -> int:
+    """Context fill for an agy transcript MODEL step (input + cache reads/writes)."""
+    if not isinstance(obj, dict):
+        return 0
+    return (
+        int(obj.get("input_tokens", 0) or 0)
+        + int(obj.get("cache_read_tokens", 0) or obj.get("cache_read_input_tokens", 0) or 0)
+        + int(obj.get("cache_creation_tokens", 0) or obj.get("cache_creation_input_tokens", 0) or 0)
+    )
+
+
+def _is_agy_model_usage(obj):
+    # Exclude SYSTEM CHECKPOINT (compaction) and USER/SYSTEM rows; only MODEL steps
+    # carry real prompt fill. Skip zero-fill stubs just like Claude's aborted-turn guard.
+    if not isinstance(obj, dict) or obj.get("source") != "MODEL":
+        return None
+    fill = _compute_fill_agy(obj)
+    return fill if fill > 0 else None
+
+
+def scan_usage_agy(transcript_path, need_last: bool = True):
+    """Scan an agy transcript.jsonl for (first_fill, last_fill) of MODEL steps.
+
+    When ``need_last`` is False (statusLine already delivered live
+    ``context_window.current_usage``), scanning stops on the very first MODEL
+    line (typically line 4, <1 ms) so we never re-read a multi-MB transcript on
+    every 300 ms statusLine tick.
+    """
+    if not transcript_path:
+        return None, None
+    try:
+        st = os.stat(transcript_path)
+    except OSError:
+        return None, None
+    if not stat.S_ISREG(st.st_mode):
+        return None, None
+    size = st.st_size
+
+    first = last = None
+    try:
+        if not need_last or size <= MAX_SCAN_BYTES:
+            with open(transcript_path, "rb") as f:
+                for raw in f:
+                    if b'"input_tokens"' not in raw:
+                        continue
+                    try:
+                        obj = json.loads(raw)
+                    except (ValueError, UnicodeDecodeError):
+                        continue
+                    fill = _is_agy_model_usage(obj)
+                    if fill is not None:
+                        if first is None:
+                            first = fill
+                            if not need_last:
+                                return first, None
+                        last = fill
+        else:
+            with open(transcript_path, "rb") as f:
+                head = f.read(1_000_000)
+                f.seek(size - 4_000_000)
+                f.readline()
+                tail = f.read()
+            for raw in head.splitlines():
+                if b'"input_tokens"' in raw:
+                    try:
+                        fill = _is_agy_model_usage(json.loads(raw))
+                    except (ValueError, UnicodeDecodeError):
+                        fill = None
+                    if fill is not None:
+                        first = fill
+                        break
+            for raw in reversed(tail.splitlines()):
+                if b'"input_tokens"' in raw:
+                    try:
+                        fill = _is_agy_model_usage(json.loads(raw))
+                    except (ValueError, UnicodeDecodeError):
+                        fill = None
+                    if fill is not None:
+                        last = fill
+                        break
+    except (OSError, ValueError):
+        return None, None
+    return first, last
+
+
+def reading_agy(data: dict):
+    """Extract (total, floor, window, model, effort) from an agy statusLine payload."""
+    pinned = _positive_int(
+        os.environ.get("CONTEXT_GAUGE_WINDOW")
+        or os.environ.get("CLAUDE_CONTEXT_GAUGE_WINDOW")
+    )
+    window = pinned or window_from_payload(data)
+
+    total = None
+    cw = data.get("context_window")
+    if isinstance(cw, dict):
+        cu = cw.get("current_usage")
+        if isinstance(cu, dict):
+            cu_fill = compute_fill(cu)
+            if cu_fill > 0:
+                total = cu_fill
+
+    tp = data.get("transcript_path") or data.get("transcriptPath") or ""
+    first, last = scan_usage_agy(tp, need_last=(total is None))
+    floor = first
+    if total is None and last is not None:
+        total = last
+
+    model_obj = data.get("model") if isinstance(data.get("model"), dict) else {}
+    model = safe_model(model_obj.get("id") or model_obj.get("display_name") or "")
+    effort_raw = model_obj.get("effort")
+    if not effort_raw and isinstance(data.get("effort"), dict):
+        effort_raw = data["effort"].get("level")
+    effort = safe_model(effort_raw or "")
+    return total, floor, window, model, effort
+
+
+def _finite_number(value):
+    """float(value) if finite and not bool, else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _parse_iso_ms(text) -> "float | None":
+    """Parse an ISO-8601 timestamp into UTC epoch milliseconds (Python 3.9+ safe)."""
+    if not isinstance(text, str):
+        return None
+    s = text.strip()
+    if not s:
+        return None
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    # Truncate sub-microsecond precision (>6 fractional digits) for fromisoformat().
+    s = _FRAC_SEC_RE.sub(lambda m: m.group(1)[:7], s, count=1)
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp() * 1000.0
+
+
+def _round_half_up(x: float) -> int:
+    """Round half up for x >= 0, matching JS Math.round() in hooks/gauge.ts."""
+    return int(math.floor(x + 0.5))
+
+
+def _resets_in(remaining_ms: "float | None") -> "str | None":
+    """Time to a reset as the row words it: nearest day, nearest hour, or minutes.
+
+    Mirrors hooks/gauge.ts resetsIn() exactly: minutes round up so it never
+    reads 0m; hours and days round half up so 270m -> 5h and 23.5h -> 1d.
+    """
+    if remaining_ms is None or not math.isfinite(remaining_ms) or remaining_ms <= 0:
+        return None
+    minutes = math.ceil(remaining_ms / 60_000.0)
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = _round_half_up(minutes / 60.0)
+    if hours < 24:
+        return f"{hours}h"
+    return f"{_round_half_up(minutes / 1440.0)}d"
+
+
+def _fmt_left(left: float) -> str:
+    """Whole percents rounded down; <1% above zero, 0% only when exhausted."""
+    if 0.0 < left < 1.0:
+        return "<1%"
+    return f"{int(math.floor(left))}%"
+
+
+def _limit_name(kind: str, countdown: "str | None", label: str) -> str:
+    """Display prefix for a plan window, matching hooks/gauge.ts limitName()."""
+    if countdown is None:
+        return label
+    if kind == "seven_day" and not countdown.endswith("d"):
+        return f"{label} {countdown}"
+    return countdown
+
+
+def plan_limits(rate_limits, now: "float | None" = None) -> list[dict]:
+    """Normalize plan rate-limit windows into the mod's PlanLimit shape.
+
+    Accepts dicts with ``kind`` ('five_hour'|'seven_day'), ``percentUsed``
+    (0..100), and optional ``resetsAt`` (ISO string) or ``resetInSeconds``.
+    ``now`` is epoch seconds (default ``time.time()``). Windows whose reset has
+    passed are dropped so an idle session never reports a finished window.
+    """
+    now_ms = (time.time() if now is None else float(now)) * 1000.0
+    by_kind = {}
+    for entry in rate_limits or ():
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind")
+        if kind not in ("five_hour", "seven_day") or kind in by_kind:
+            continue
+        pct_used = _finite_number(entry.get("percentUsed"))
+        if pct_used is None:
+            continue
+        by_kind[kind] = entry
+
+    out = []
+    for kind, _label in _LIMIT_LABELS:
+        found = by_kind.get(kind)
+        if found is None:
+            continue
+        remaining_ms = None
+        resets_at = found.get("resetsAt")
+        if resets_at is not None and str(resets_at).strip() != "":
+            reset_ms = _parse_iso_ms(str(resets_at))
+            if reset_ms is not None:
+                if reset_ms <= now_ms:
+                    continue
+                remaining_ms = reset_ms - now_ms
+        elif "resetInSeconds" in found and found.get("resetInSeconds") is not None:
+            sec = _finite_number(found.get("resetInSeconds"))
+            if sec is not None:
+                if sec <= 0:
+                    continue
+                remaining_ms = sec * 1000.0
+
+        left = max(0.0, min(100.0, 100.0 - float(found["percentUsed"])))
+        item = {"kind": kind, "left": left}
+        countdown = _resets_in(remaining_ms)
+        if countdown is not None:
+            item["resetsIn"] = countdown
+        out.append(item)
+    return out
+
+
+def _parse_agy_bucket_key(key: str, entry=None) -> "tuple[str, str | None]":
+    """Parse an agy quota bucket key into (family, 'five_hour'|'seven_day'|None)."""
+    low = str(key or "").strip().lower()
+    m = _AGY_FIVE_HOUR_RE.match(low)
+    if m:
+        return m.group(1), "five_hour"
+    m = _AGY_WEEKLY_RE.match(low)
+    if m:
+        return m.group(1), "seven_day"
+    if isinstance(entry, dict):
+        win = str(entry.get("window") or "").strip().lower()
+        if win in ("5h", "five_hour", "five-hour", "5-hour"):
+            return low, "five_hour"
+        if win in ("weekly", "seven_day", "seven-day", "7d", "week"):
+            return low, "seven_day"
+    return low, None
+
+
+def _agy_quota_family(data: dict, families: dict) -> "str | None":
+    """Choose the quota family that governs the active model."""
+    if not families:
+        return None
+    model_obj = data.get("model") if isinstance(data.get("model"), dict) else {}
+    qb = str(model_obj.get("quota_bucket") or "").strip().lower()
+    if qb:
+        fam, _kind = _parse_agy_bucket_key(qb)
+        if fam in families:
+            return fam
+    model_text = f"{model_obj.get('id') or ''} {model_obj.get('display_name') or ''}".lower()
+    if any(tok in model_text for tok in ("claude", "gpt", "opus", "sonnet", "haiku")):
+        for cand in ("claude", "3p", "third-party", "third_party"):
+            if cand in families:
+                return cand
+        for fam in sorted(families):
+            if fam != "gemini":
+                return fam
+    if "gemini" in families:
+        return "gemini"
+    return sorted(families)[0]
+
+
+def agy_plan_limits(data: dict, now: "float | None" = None) -> list[dict]:
+    """Extract the active model family's 5-hour and weekly limits from agy quota JSON."""
+    quota = data.get("quota") if isinstance(data, dict) else None
+    if not isinstance(quota, dict) or not quota:
+        return []
+
+    families: dict[str, list[dict]] = {}
+    for key, entry in quota.items():
+        if not isinstance(entry, dict) or entry.get("disabled") is True:
+            continue
+        rem = _finite_number(entry.get("remaining_fraction"))
+        if rem is None:
+            continue
+        family, kind = _parse_agy_bucket_key(key, entry)
+        if kind is None:
+            continue
+        rem_clamped = max(0.0, min(1.0, rem))
+        raw = {
+            "kind": kind,
+            "percentUsed": (1.0 - rem_clamped) * 100.0,
+        }
+        if entry.get("reset_time"):
+            raw["resetsAt"] = str(entry["reset_time"])
+        elif entry.get("reset_in_seconds") is not None:
+            raw["resetInSeconds"] = entry["reset_in_seconds"]
+        families.setdefault(family, []).append(raw)
+
+    chosen = _agy_quota_family(data, families)
+    if chosen is None:
+        return []
+    return plan_limits(families[chosen], now=now)
+
+
+def limit_segment(limits: list[dict]) -> str:
+    """Render ⏳ 5h + weekly remaining with shipped RATIO_CEILINGS colours."""
+    if not limits:
+        return ""
+    by_kind = {item["kind"]: item for item in limits if isinstance(item, dict) and "kind" in item}
+    parts = []
+    for kind, label in _LIMIT_LABELS:
+        item = by_kind.get(kind)
+        if item is None:
+            continue
+        left = float(item["left"])
+        used_frac = (100.0 - left) / 100.0
+        # Always use shipped RATIO_CEILINGS: a context-window fit never moves plan limits.
+        band_name = BANDS[_band_index(used_frac, RATIO_CEILINGS)][1]
+        color = _ANSI.get(band_name, "")
+        prefix = _limit_name(kind, item.get("resetsIn"), label)
+        parts.append(f"{color}{prefix} {_fmt_left(left)} left{_RESET}")
+    if not parts:
+        return ""
+    return "⏳ " + _SEP.join(parts)
+
+
+def compact_fuel_segment(total, floor, window) -> str:
+    """Compact fuel gauge matching the Claude Code mod's fuelSpans()."""
+    if total is None or (floor is None and not (window and window > 0)):
+        return f"{_DIM}⛽ …{_RESET}"
+    if floor is None:
+        name, _e, _a, _s, frac = resolve_band(0, total, window)
+        color = "" if name == "GREEN" else _ANSI.get(name, "")
+        end = _RESET if color else ""
+        seg = f"{color}⛽ {_fmt_k(total)}?{end}"
+    else:
+        working = max(0, total - floor)
+        name, _e, _a, _s, frac = resolve_band(working, total, window)
+        color = _ANSI.get(name, "")
+        end = _RESET if color else ""
+        seg = f"{color}⛽ {_fmt_k(working)}{end}"
+    if frac is not None:
+        seg += f"{_SEP}{color}{frac*100:.0f}% used{end}"
+    return seg
+
+
+def statusline_agy(data: dict, now: "float | None" = None) -> str:
+    """Render the Antigravity CLI statusLine: fuel gauge + 5-hour/weekly plan limits."""
+    if _disabled():
+        return ""
+    total, floor, window, model, effort = reading_agy(data)
+    sid = safe_session_id(data.get("session_id") or data.get("conversation_id") or "")
+    if sid and total and floor is not None:
+        record_sample(sid, "agy", max(0, total - floor), total, floor, window, model, effort)
+    fuel = compact_fuel_segment(total, floor, window)
+    lim = limit_segment(agy_plan_limits(data, now=now))
+    return f"{fuel}   {lim}" if lim else fuel
+
+
 # ── shared render ─────────────────────────────────────────────────────────────
 
 def gauge_line(working, total, floor, window=None, model=""):
@@ -1033,9 +1417,11 @@ def main() -> int:
         try:
             data = json.load(sys.stdin)
             if isinstance(data, dict) and not _disabled():
+                raw_harness = data.get("harness")
+                harness = raw_harness if raw_harness in ("claude", "grok", "agy") else "claude"
                 record_sample(
                     data.get("session_id") or "",
-                    "grok" if data.get("harness") == "grok" else "claude",
+                    harness,
                     data.get("working"), data.get("total"), data.get("floor"),
                     data.get("window"), data.get("model") or "", data.get("effort") or "",
                 )
@@ -1101,9 +1487,10 @@ def main() -> int:
 
     event = _event_name(data)
     is_hook = bool(event)
-    is_grok = _looks_like_grok(data)
+    is_agy = _looks_like_agy(data)
+    is_grok = False if is_agy else _looks_like_grok(data)
     tp = data.get("transcript_path") or data.get("transcriptPath") or ""
-    claude_sid = safe_session_id(data.get("session_id") or data.get("sessionId") or "")
+    claude_sid = safe_session_id(data.get("session_id") or data.get("sessionId") or data.get("conversation_id") or "")
     payload_window = window_from_payload(data)
     model_name = (data.get("model") or {}).get("display_name", "") if isinstance(data.get("model"), dict) else ""
     effort = (data.get("effort") or {}).get("level", "") if isinstance(data.get("effort"), dict) else ""
@@ -1111,6 +1498,13 @@ def main() -> int:
     # that was not still bands against the real one.
     if claude_sid and payload_window:
         save_window(claude_sid, payload_window)
+
+    if is_agy and not is_hook:
+        try:
+            _safe_write(statusline_agy(data))
+        except Exception:
+            _safe_write("")
+        return 0
 
     if is_hook or is_grok:
         try:

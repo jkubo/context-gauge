@@ -8,6 +8,8 @@
 // only, so gauge.test.ts does not read it.
 // fitted: what _tuned() accepts from a thresholds.json, axis by axis (the four
 // ceilings; the Infinity after them is implied).
+// limits: plan-limit countdown, flooring, expiry, and band-colour cases shared
+// between hooks/gauge.ts (Claude Code mod) and context_gauge.py (agy statusLine).
 
 export const PARITY = {
   "bands": [
@@ -64,5 +66,16 @@ export const PARITY = {
     {"text": "{\"working\": {\"green_max\": 60000, \"yellow_max\": 120000, \"orange_max\": 200000, \"red_max\": 320000}, \"ratio\": {\"green_max\": 0.9, \"yellow_max\": 0.6, \"orange_max\": 0.8, \"red_max\": 0.95}}", "expect": {"working": [60000, 120000, 200000, 320000]}},
     {"text": "not json", "expect": {}},
     {"text": "", "expect": {}}
+  ],
+  "limits": [
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 38, "resetsAt": "2026-01-01T14:00:00Z"}, {"kind": "seven_day", "percentUsed": 19, "resetsAt": "2026-01-05T00:00:00Z"}], "text": "⏳ 2h 62% left · 4d 81% left", "tones": ["GREEN", "GREEN"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "seven_day", "percentUsed": 73.14, "resetsAt": "2026-01-07T00:00:00Z"}, {"kind": "five_hour", "percentUsed": 6.54, "resetsAt": "2026-01-01T16:30:00Z"}], "text": "⏳ 5h 93% left · 6d 26% left", "tones": ["GREEN", "ORANGE"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 50, "resetsAt": "2026-01-01T12:59:00Z"}, {"kind": "seven_day", "percentUsed": 85, "resetsAt": "2026-01-02T11:24:00Z"}], "text": "⏳ 59m 50% left · weekly 23h 15% left", "tones": ["YELLOW", "RED"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "seven_day", "percentUsed": 95, "resetsAt": "2026-01-02T11:30:00Z"}], "text": "⏳ 1d 5% left", "tones": ["BLACK"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 99.6, "resetsAt": "2026-01-01T12:00:01Z"}], "text": "⏳ 1m <1% left", "tones": ["BLACK"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 100, "resetsAt": "2026-01-01T13:30:00Z"}], "text": "⏳ 2h 0% left", "tones": ["BLACK"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 97, "resetsAt": "2026-01-01T12:00:00Z"}, {"kind": "seven_day", "percentUsed": 19, "resetsAt": "2026-01-05T00:00:00Z"}], "text": "⏳ 4d 81% left", "tones": ["GREEN"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "five_hour", "percentUsed": 38, "resetsAt": "soon"}, {"kind": "seven_day", "percentUsed": 19}], "text": "⏳ 5h 62% left · weekly 81% left", "tones": ["GREEN", "GREEN"]},
+    {"now": "2026-01-01T12:00:00Z", "rateLimits": [{"kind": "spend_limit", "percentUsed": 40}], "text": "", "tones": []}
   ]
 }

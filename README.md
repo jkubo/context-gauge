@@ -1,6 +1,6 @@
 # ⛽ context-gauge
 
-A **context-saturation gauge for coding-agent harnesses**—[Claude Code](https://code.claude.com) and [Grok Build](https://docs.x.ai/build/cli). One small, dependency-free script that reports how full the session's *reasoning working set* is, as an absolute band.
+A **context-saturation gauge for coding-agent harnesses**—[Claude Code](https://code.claude.com), [Grok Build](https://docs.x.ai/build/cli), and [Antigravity CLI (`agy`)](https://antigravity.google). One small, dependency-free script that reports how full the session's *reasoning working set* is, as an absolute band.
 
 > Formerly `claude-context-gauge`. The binary is now `context-gauge`; `claude-context-gauge` remains a shim.
 
@@ -52,8 +52,9 @@ what to do about it is theirs.
 | **Claude Code** (mod) | band above the prompt | the engine's own context figures | first response |
 | **Claude Code** | `statusLine` + `UserPromptSubmit` | transcript `usage` (`input + cache_read + cache_creation`) | first main assistant turn |
 | **Grok Build** | `UserPromptSubmit` (+ `SessionStart` / `PostCompact` seed) | `signals.json` → `contextTokensUsed` | first observation (re-seed after compact) |
+| **Antigravity CLI (`agy`)** | `statusLine` | `context_window.current_usage` + `quota` (`5h` + `weekly`) | first `MODEL` step in `transcript_path` |
 
-Auto-dispatch: stdin with `transcript_path` → Claude; `sessionId` / `GROK_SESSION_ID` → Grok. The mod is not dispatched; Claude Code loads it as a plugin (see [Claude Code mod](#claude-code-mod)).
+Auto-dispatch: `product == "antigravity"` → Antigravity CLI; stdin with `transcript_path` → Claude; `sessionId` / `GROK_SESSION_ID` → Grok. The mod is not dispatched; Claude Code loads it as a plugin (see [Claude Code mod](#claude-code-mod)).
 
 ---
 
@@ -149,6 +150,36 @@ Copy [`hooks.grok.example.json`](hooks.grok.example.json) to `~/.grok/hooks/cont
 ```
 
 Grok has no `statusLine` yet — inject-only.
+
+### Antigravity CLI (`agy`)
+
+Point `agy`'s custom `statusLine` at `context-gauge`:
+
+```text
+/statusline ~/.local/bin/context-gauge
+```
+
+Or merge [`settings.agy.example.json`](settings.agy.example.json) into `~/.gemini/antigravity-cli/settings.json` (with `"stack_with_default": true` to keep `agy`'s built-in status bar above the gauge row):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/.local/bin/context-gauge",
+    "enabled": true,
+    "padding": 0,
+    "stack_with_default": true
+  }
+}
+```
+
+Renders the same row as the Claude Code mod—the session's working set and window fill alongside what is **left** of the active model's 5-hour and weekly quota windows, coloured on the same scale:
+
+```
+⛽ 140K · 20% used   ⏳ 2h 62% left · 6d 81% left
+```
+
+Zero extra API calls: `agy` pipes `context_window` and `quota` directly to stdin on every status-line refresh. On plans with multiple quota pools, `model.quota_bucket` picks the family governing the active model. On API-key / PAYG sessions with no quota buckets, `⏳` is omitted.
 
 ---
 

@@ -259,4 +259,14 @@ describe('the plan gauge', () => {
     expect(textOf(rowSpans({ tokens: 200_000, floor: 60_000, window: 1_000_000, limits }))).toBe('⛽ 140K · 20% used   ⏳ 2h 62% left · 4d 81% left')
     expect(textOf(rowSpans({ window: 1_000_000, limits }))).toBe('⛽ …   ⏳ 2h 62% left · 4d 81% left')
   })
+
+  test('every shared plan-limit case matches context_gauge.py on text and band colour', () => {
+    for (const c of PARITY.limits) {
+      const spans = limitSpans(planLimits(c.rateLimits, Date.parse(c.now)))
+      const tones = spans.filter(span => span.tone !== 'plain' && span.tone !== 'dim').map(span => span.tone)
+
+      expect(textOf(spans), c.text).toBe(c.text)
+      expect(tones, c.text).toEqual(c.tones)
+    }
+  })
 })

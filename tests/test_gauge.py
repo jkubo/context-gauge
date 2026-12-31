@@ -1390,6 +1390,262 @@ class TestModParity(unittest.TestCase):
                 gauge._TUNED = None
                 os.environ["CONTEXT_GAUGE_THRESHOLDS"] = NO_THRESHOLDS
 
+    def test_shared_limit_cases(self):
+        ansi = re.compile(r"\x1b\[[0-9;]*m")
+        code_to_band = {code: name for name, code in gauge._ANSI.items()}
+        cases = self._parity()["limits"]
+        self.assertGreater(len(cases), 0)
+        for c in cases:
+            with self.subTest(text=c["text"]):
+                now_sec = gauge._parse_iso_ms(c["now"]) / 1000.0
+                seg = gauge.limit_segment(gauge.plan_limits(c["rateLimits"], now=now_sec))
+                self.assertEqual(ansi.sub("", seg), c["text"])
+                tones = [code_to_band[m.group(0)] for m in ansi.finditer(seg) if m.group(0) in code_to_band]
+                self.assertEqual(tones, c["tones"])
+
+
+class TestAgyStatusLine(unittest.TestCase):
+    """Antigravity CLI (agy) statusLine: context fuel + 5-hour/weekly quota limits."""
+
+    ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+    def _agy_transcript(self, rows):
+        return _write_transcript([json.dumps(r) for r in rows])
+
+    def _tones(self, text):
+        code_to_band = {code: name for name, code in gauge._ANSI.items()}
+        return [code_to_band[m.group(0)] for m in self.ANSI.finditer(text) if m.group(0) in code_to_band]
+
+    def test_fresh_session_shows_placeholder_and_limits(self):
+        now = gauge._parse_iso_ms("2026-12-31T13:09:12Z") / 1000.0
+        payload = {
+            "product": "antigravity",
+            "session_id": "",
+            "conversation_id": "",
+            "transcript_path": "/nonexistent/agy/transcript.jsonl",
+            "model": {"id": "gemini-4-neon-high", "display_name": "Gemini Neon (High)",
+                      "effort": "high", "quota_bucket": "gemini-weekly"},
+            "context_window": {"context_window_size": 1048576, "current_usage": None},
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.9487, "reset_time": "2026-12-31T16:05:43Z", "reset_in_seconds": 10591},
+                "gemini-weekly": {"remaining_fraction": 0.2727, "reset_time": "2027-01-06T03:36:06Z", "reset_in_seconds": 484014},
+            },
+        }
+        rendered = gauge.statusline_agy(payload, now=now)
+        self.assertEqual(self.ANSI.sub("", rendered), "⛽ …   ⏳ 3h 94% left · 6d 27% left")
+        self.assertEqual(self._tones(rendered), ["GREEN", "ORANGE"])
+
+    def test_active_session_reads_floor_from_transcript_skipping_checkpoints(self):
+        now = gauge._parse_iso_ms("2026-12-31T13:36:00Z") / 1000.0
+        path = self._agy_transcript([
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT"},
+            {"step_index": 1, "source": "SYSTEM", "type": "CHECKPOINT", "input_tokens": 900_000, "cache_read_tokens": 0},
+            {"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 0, "cache_read_tokens": 0},
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 25_000, "cache_read_tokens": 0},
+            {"step_index": 8, "source": "SYSTEM", "type": "CHECKPOINT", "input_tokens": 4_000, "cache_read_tokens": 940_000},
+            {"step_index": 9, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 10_000, "cache_read_tokens": 150_000},
+        ])
+        payload = {
+            "product": "antigravity",
+            "session_id": "agy-sess-1",
+            "transcript_path": path,
+            "model": {"id": "gemini-4-neon-high", "effort": "high", "quota_bucket": "gemini-weekly"},
+            "context_window": {
+                "context_window_size": 1_000_000,
+                "current_usage": {"input_tokens": 5_000, "cache_read_input_tokens": 160_000, "cache_creation_input_tokens": 0},
+            },
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.9346, "reset_time": "2026-12-31T16:05:43Z"},
+                "gemini-weekly": {"remaining_fraction": 0.2686, "reset_time": "2027-01-06T03:36:06Z"},
+            },
+        }
+        try:
+            rendered = gauge.statusline_agy(payload, now=now)
+            # working = 165K - 25K = 140K (ORANGE), ratio = 165K / 1M = 16%
+            # 13:36:00 -> 16:05:43 = 150m = 2.5h -> 3h (round-half-up parity with mod)
+            self.assertEqual(self.ANSI.sub("", rendered), "⛽ 140K · 16% used   ⏳ 3h 93% left · 6d 26% left")
+            self.assertEqual(self._tones(rendered), ["ORANGE", "ORANGE", "GREEN", "ORANGE"])
+        finally:
+            os.unlink(path)
+
+    def test_resumed_session_falls_back_to_transcript_when_current_usage_null(self):
+        path = self._agy_transcript([
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 30_000, "cache_read_tokens": 0},
+            {"step_index": 9, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 10_000, "cache_read_tokens": 80_000},
+        ])
+        payload = {
+            "product": "antigravity",
+            "session_id": "agy-sess-2",
+            "transcript_path": path,
+            "context_window": {"context_window_size": 1_000_000, "current_usage": None},
+        }
+        try:
+            rendered = gauge.statusline_agy(payload)
+            self.assertEqual(self.ANSI.sub("", rendered), "⛽ 60K · 9% used")
+            self.assertEqual(self._tones(rendered), ["YELLOW", "YELLOW"])
+        finally:
+            os.unlink(path)
+
+    def test_unfloored_session_matches_mod_semantics_and_does_not_sample(self):
+        with tempfile.TemporaryDirectory() as base:
+            env = {
+                "CONTEXT_GAUGE_FLOOR_DIR": os.path.join(base, "floors"),
+                "CONTEXT_GAUGE_SAMPLES": os.path.join(base, "samples.jsonl"),
+                "CONTEXT_GAUGE_NO_SAMPLES": "",
+            }
+            # 400K of 1M = 40% (ratio GREEN) -> uncoloured
+            green_payload = {
+                "product": "antigravity",
+                "session_id": "agy-no-floor",
+                "transcript_path": "/nonexistent/transcript.jsonl",
+                "context_window": {
+                    "context_window_size": 1_000_000,
+                    "current_usage": {"input_tokens": 400_000, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                },
+            }
+            rc, out, _ = run(green_payload, env_extra=env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.ANSI.sub("", out.strip()), "⛽ 400K? · 40% used")
+            self.assertEqual(self._tones(out), [])
+            self.assertFalse(Path(env["CONTEXT_GAUGE_SAMPLES"]).exists())
+
+            # 600K of 1M = 60% (ratio YELLOW) -> YELLOW
+            yellow_payload = dict(green_payload, context_window={
+                "context_window_size": 1_000_000,
+                "current_usage": {"input_tokens": 600_000, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+            })
+            rc, out, _ = run(yellow_payload, env_extra=env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.ANSI.sub("", out.strip()), "⛽ 600K? · 60% used")
+            self.assertEqual(self._tones(out), ["YELLOW", "YELLOW"])
+
+    def test_live_agy_statusline_records_agy_sample(self):
+        with tempfile.TemporaryDirectory() as base:
+            env = {
+                "CONTEXT_GAUGE_FLOOR_DIR": os.path.join(base, "floors"),
+                "CONTEXT_GAUGE_SAMPLES": os.path.join(base, "samples.jsonl"),
+                "CONTEXT_GAUGE_NO_SAMPLES": "",
+            }
+            path = self._agy_transcript([
+                {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "input_tokens": 25_000, "cache_read_tokens": 0},
+            ])
+            payload = {
+                "product": "antigravity",
+                "session_id": "agy-sample-1",
+                "transcript_path": path,
+                "model": {"id": "gemini-4-neon-xhigh", "effort": "xhigh"},
+                "context_window": {
+                    "context_window_size": 1_048_576,
+                    "current_usage": {"input_tokens": 15_000, "cache_read_input_tokens": 110_000, "cache_creation_input_tokens": 0},
+                },
+            }
+            try:
+                rc, out, _ = run(payload, env_extra=env)
+                self.assertEqual(rc, 0)
+                self.assertIn("⛽ 100K", self.ANSI.sub("", out))
+                rows = [json.loads(l) for l in Path(env["CONTEXT_GAUGE_SAMPLES"]).read_text().splitlines()]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["harness"], "agy")
+                self.assertEqual(rows[0]["working"], 100_000)
+                self.assertEqual(rows[0]["total"], 125_000)
+                self.assertEqual(rows[0]["floor"], 25_000)
+                self.assertEqual(rows[0]["window"], 1_048_576)
+                self.assertEqual(rows[0]["effort"], "xhigh")
+            finally:
+                os.unlink(path)
+
+    def test_quota_family_follows_model_quota_bucket_and_model_fallback(self):
+        now = gauge._parse_iso_ms("2026-12-31T12:00:00Z") / 1000.0
+        quota = {
+            "gemini-5h": {"remaining_fraction": 0.90, "reset_time": "2026-12-31T15:00:00Z"},
+            "gemini-weekly": {"remaining_fraction": 0.40, "reset_time": "2027-01-05T12:00:00Z"},
+            "3p-5h": {"remaining_fraction": 0.55, "reset_time": "2026-12-31T14:00:00Z"},
+            "3p-weekly": {"remaining_fraction": 0.80, "reset_time": "2027-01-06T12:00:00Z"},
+        }
+        p_gem = {"product": "antigravity", "model": {"id": "gemini-4-neon-high", "quota_bucket": "gemini-weekly"}, "quota": quota}
+        self.assertEqual(self.ANSI.sub("", gauge.limit_segment(gauge.agy_plan_limits(p_gem, now=now))),
+                         "⏳ 3h 90% left · 5d 40% left")
+        p_3p = {"product": "antigravity", "model": {"id": "claude-opus-5", "quota_bucket": "3p-5h"}, "quota": quota}
+        self.assertEqual(self.ANSI.sub("", gauge.limit_segment(gauge.agy_plan_limits(p_3p, now=now))),
+                         "⏳ 2h 55% left · 6d 80% left")
+        # Older agy without model.quota_bucket falls back on model id
+        p_3p_old = {"product": "antigravity", "model": {"id": "claude-sonnet-5"}, "quota": quota}
+        self.assertEqual(self.ANSI.sub("", gauge.limit_segment(gauge.agy_plan_limits(p_3p_old, now=now))),
+                         "⏳ 2h 55% left · 6d 80% left")
+
+    def test_disabled_invalid_and_expired_buckets_are_skipped(self):
+        now = gauge._parse_iso_ms("2026-12-31T12:00:00Z") / 1000.0
+        payload = {
+            "product": "antigravity",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.5, "reset_time": "2026-12-31T11:59:59Z"},  # expired
+                "gemini-weekly": {"remaining_fraction": 0.8, "disabled": True, "reset_time": "2027-01-05T12:00:00Z"},
+                "3p-5h": {"remaining_fraction": True, "reset_time": "2026-12-31T14:00:00Z"},  # bool rejected
+                "3p-weekly": {"reset_time": "2027-01-05T12:00:00Z"},  # missing remaining_fraction
+            },
+        }
+        self.assertEqual(gauge.agy_plan_limits(payload, now=now), [])
+        self.assertEqual(self.ANSI.sub("", gauge.statusline_agy(payload, now=now)), "⛽ …")
+
+    def test_reset_in_seconds_fallback_when_reset_time_absent(self):
+        payload = {
+            "product": "antigravity",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.75, "reset_in_seconds": 5400},      # 90m -> 2h
+                "gemini-weekly": {"remaining_fraction": 0.50, "reset_in_seconds": 84600},  # 23.5h -> 1d
+            },
+        }
+        self.assertEqual(self.ANSI.sub("", gauge.limit_segment(gauge.agy_plan_limits(payload))),
+                         "⏳ 2h 75% left · 1d 50% left")
+
+    def test_countdown_boundaries_match_mod(self):
+        now = gauge._parse_iso_ms("2026-01-01T12:00:00Z") / 1000.0
+        # 5-hour boundaries (exact cases from hooks/gauge.test.ts)
+        mins = [300, 270, 269, 180, 90, 89, 60, 59, 45, 1, 0.01]
+        got_5h = []
+        for m in mins:
+            ts = gauge.datetime.fromtimestamp(now + m * 60.0, tz=gauge.timezone.utc).isoformat()
+            seg = self.ANSI.sub("", gauge.limit_segment(gauge.plan_limits(
+                [{"kind": "five_hour", "percentUsed": 38, "resetsAt": ts}], now=now)))
+            got_5h.append(seg.split(" ")[1])
+        self.assertEqual(got_5h, ["5h", "5h", "4h", "3h", "2h", "1h", "1h", "59m", "45m", "1m", "1m"])
+
+        # Weekly boundaries (exact cases from hooks/gauge.test.ts)
+        for hrs, expect in [(168, "7d"), (132, "6d"), (131, "5d"), (36, "2d"), (35, "1d"), (24, "1d"), (23.5, "1d")]:
+            ts = gauge.datetime.fromtimestamp(now + hrs * 3600.0, tz=gauge.timezone.utc).isoformat()
+            seg = self.ANSI.sub("", gauge.limit_segment(gauge.plan_limits(
+                [{"kind": "seven_day", "percentUsed": 19, "resetsAt": ts}], now=now)))
+            self.assertEqual(seg, f"⏳ {expect} 81% left")
+        for hrs, expect in [(23.4, "23h"), (5, "5h"), (1, "1h"), (0.75, "45m")]:
+            ts = gauge.datetime.fromtimestamp(now + hrs * 3600.0, tz=gauge.timezone.utc).isoformat()
+            seg = self.ANSI.sub("", gauge.limit_segment(gauge.plan_limits(
+                [{"kind": "seven_day", "percentUsed": 19, "resetsAt": ts}], now=now)))
+            self.assertEqual(seg, f"⏳ weekly {expect} 81% left")
+
+    def test_limit_colors_ignore_fitted_context_ceilings(self):
+        with tempfile.TemporaryDirectory() as base:
+            p = os.path.join(base, "thresholds.json")
+            Path(p).write_text(json.dumps({"ratio": {"green_max": 0.01, "yellow_max": 0.02,
+                                                     "orange_max": 0.03, "red_max": 0.04}}))
+            os.environ["CONTEXT_GAUGE_THRESHOLDS"] = p
+            gauge._TUNED = None
+            try:
+                now = gauge._parse_iso_ms("2026-01-01T12:00:00Z") / 1000.0
+                limits = gauge.plan_limits([
+                    {"kind": "five_hour", "percentUsed": 90, "resetsAt": "2026-01-01T14:00:00Z"},
+                    {"kind": "seven_day", "percentUsed": 19, "resetsAt": "2026-01-05T00:00:00Z"},
+                ], now=now)
+                self.assertEqual(self._tones(gauge.limit_segment(limits)), ["RED", "GREEN"])
+            finally:
+                gauge._TUNED = None
+                os.environ["CONTEXT_GAUGE_THRESHOLDS"] = NO_THRESHOLDS
+
+    def test_disable_env_returns_empty_for_agy(self):
+        rc, out, _ = run({"product": "antigravity", "quota": {"gemini-5h": {"remaining_fraction": 0.9}}},
+                         env_extra={"CONTEXT_GAUGE_DISABLE": "1"})
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
